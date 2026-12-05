@@ -1,0 +1,9 @@
+[package]
+name = "wloop-http"
+description = "Async HTTP client for wloop guests (host module `wloop_http`)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wloop.workspace = true

@@ -1,6 +1,6 @@
 # wloop Architecture
 
-> Status: v0.1.2 (2026-12-04) — phases 1–2 (memory, sync calls, async) implemented for Node
+> Status: v0.1.3 (2026-12-04) — phases 1–3 (memory, sync calls, async, HTTP example) implemented for Node
 > The normative spec is [`spec/ABI.md`](../spec/ABI.md). If this document disagrees with it, the spec wins.
 > Scope: a framework for Task-based async execution + pooled memory management between Guest (Rust/wasm32) ↔ Host (Node / Go / Kotlin)
 
@@ -479,41 +479,43 @@ val title: String = wl.call("fetch_title", "https://example.com") // suspend
 
 ## 12. Example: HTTP fetch
 
+Implementation: `rust/guest/wloop-http` (Guest client), `js/host/src/http.ts` (Node implementation), `examples/http-fetch/`.
+
 ### Guest
 
 ```rust
-use wloop::http::{fetch, Request};
+use wloop::{rt, Error};
+use wloop_http::{fetch, Request};
 
 #[wloop::export]
-async fn fetch_title(url: String) -> Result<String, wloop::Error> {
-    let resp = fetch(Request::get(&url)).await?;          // waits on PROMISE_H
-    let body = resp.text().await?;
-    Ok(extract_title(&body).unwrap_or_default())
+async fn fetch_title(url: String) -> Result<String, Error> {
+    let resp = fetch(Request::get(&url).timeout_ms(10_000)).await?.error_for_status()?;  // waits on PROMISE_H
+    extract_title(resp.text()?).ok_or_else(|| Error::guest(404, "no <title>"))
 }
 
 #[wloop::export]
-async fn fetch_many(urls: Vec<String>) -> Vec<Result<String, wloop::Error>> {
-    futures_util::future::join_all(urls.into_iter().map(fetch_title)).await // concurrent requests
+async fn fetch_titles(urls: Vec<String>) -> Vec<Result<String, Error>> {
+    rt::join_all(urls.into_iter().map(fetch_title)).await   // concurrent requests
 }
 ```
 
 ### `wloop_http` Import Spec
 
-| Function | Signature | Result |
+Values are exchanged as tuples (fixed-length LISTs), so every host can implement it with the same TV codec alone, without a STRUCT codec. The normative definition is in `spec/ABI.md` Appendix C.
+
+| Function | Arguments | Result |
 |---|---|---|
-| `fetch` | `(req: i64 STRUCT{method,url,headers,body}) -> i64` | PROMISE_H → STRUCT{status, headers, body: BYTES or HANDLE} |
-| `body_read` | `(handle: i64, max: i32) -> i64` | PROMISE_H → BYTES (streaming, Phase 2) |
-| `body_close` | `(handle: i64)` | – |
+| `fetch` | `method: STRING, url: STRING, headers: LIST<[STRING, STRING]>, body: BYTES \| UNIT, timeout_ms: U32 \| UNIT` | PROMISE_H → `[status: U32, headers: LIST<[STRING, STRING]>, body: BYTES]` |
+
+Streaming bodies (`body_read` / HANDLE) are deferred to phase 5. For now the Host enforces a body size limit (16 MiB by default).
 
 ### Host Implementations
 
-| Host | Implementation |
-|---|---|
-| Node | `fetch()` → `.then(r => completions.push(...))`, cancel via `AbortController` |
-| Go | `http.NewRequestWithContext` + goroutine, cancel = context cancel |
-| Kotlin | `java.net.http.HttpClient.sendAsync` → `await()`, cancel = coroutine Job cancel |
-
----
+| Host | Implementation | Cancellation |
+|---|---|---|
+| Node | global `fetch()` + `AbortSignal.any([guest cancel, timeout])`, body size limit, allowlist | Guest `cancel` → `AbortController.abort()` (implemented) |
+| Go | `http.NewRequestWithContext` + goroutine | context cancel |
+| Kotlin | `java.net.http.HttpClient.sendAsync` → `await()` | coroutine Job cancel |
 
 ## 13. Repository Layout & Roadmap
 
@@ -524,13 +526,14 @@ wloop/
 ├── rust/
 │   ├── guest/
 │   │   ├── wloop/              # TV codec, pool allocator (alloc), Host bindings, logging
-│   │   └── wloop-macros/       # #[wloop::export], #[wloop::import]
+│   │   ├── wloop-macros/       # #[wloop::export], #[wloop::import]
+│   │   └── wloop-http/         # async HTTP client (Host module wloop_http)
 │   └── conformance/            # test guest on which every host must produce the same results
 ├── js/
 │   └── host/                   # TypeScript, npm package @wloop/node   ← phase 1 implemented
 ├── go/host/                    # Go module (wazero)                    ← planned
 ├── kotlin/                     # Gradle (Chicory/Endive)               ← planned
-├── examples/http-fetch/        # phase 3
+├── examples/http-fetch/        # concurrent HTTP requests inside wasm (guest + node)
 └── docs/
     └── ARCHITECTURE.md
 ```
@@ -540,7 +543,7 @@ wloop/
 | 0 | Finalize `spec/ABI.md`, TV codec in 3 languages + Rust unit tests | Rust·TS done, Go·Kotlin with each host implementation |
 | 1 | Guest allocator + Host PageManager, sync export calls (Node first) | **Node done** (21 Rust + 40 Node tests) |
 | 2 | Executor, PROMISE_G/H, host loop, timer — Node → Go → Kotlin | **Node done** (20 async tests) |
-| 3 | `wloop_http` + 3 HTTP examples, conformance suite CI | |
+| 3 | `wloop_http` + 3 HTTP examples, conformance suite CI | **Node done** (10 HTTP tests, verified against real URLs) |
 | 4 | Cancellation/timeout/trap recovery, instance pool, benchmarks (decide i64 vs split ABI) | |
 | 5 | IDL (WIT subset)-based binding generation, task arena, streaming body | |
 

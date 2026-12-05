@@ -716,13 +716,13 @@ impl<T: AsTv> AsTv for Option<T> {
     }
 }
 
-impl<T: AsTv> AsTv for [T] {
-    fn as_tv(&self) -> BorrowedTv<'_> {
-        let n = self.len();
+impl<'a> BorrowedTv<'a> {
+    /// Builds a LIST from borrowed elements.
+    pub fn list(children: Vec<BorrowedTv<'a>>) -> Self {
+        let n = children.len();
         if n == 0 {
             return BorrowedTv::inline(Tv::new(kind::LIST, 0, 0, 0));
         }
-        let children: Vec<BorrowedTv<'_>> = self.iter().map(|v| v.as_tv()).collect();
         let arr: Box<[u64]> = children.iter().map(|c| c.tv.0).collect();
         let ptr = ptr_u32(arr.as_ptr());
         let (tv, desc) = if n <= SHORT_MAX_LEN {
@@ -734,6 +734,52 @@ impl<T: AsTv> AsTv for [T] {
         BorrowedTv { tv, _keep: Keep::List { _arr: arr, _children: children, _desc: desc }, _p: PhantomData }
     }
 }
+
+impl<T: AsTv> AsTv for [T] {
+    fn as_tv(&self) -> BorrowedTv<'_> {
+        BorrowedTv::list(self.iter().map(|v| v.as_tv()).collect())
+    }
+}
+
+// Tuples are represented as fixed-length LISTs.
+macro_rules! tuple_tv {
+    ($n:expr; $($t:ident $v:ident $i:tt),+) => {
+        impl<$($t: IntoTv),+> IntoTv for ($($t,)+) {
+            fn into_tv(self) -> Tv {
+                let arr: Box<[u64]> = Box::new([$(self.$i.into_tv().0),+]);
+                let p = Box::into_raw(arr) as *mut u64;
+                ptr_len_tv(kind::LIST, flag::OWNED, ptr_u32(p), $n)
+            }
+        }
+
+        impl<$($t: FromTv),+> FromTv for ($($t,)+) {
+            fn from_tv(tv: Tv) -> Result<Self, Error> {
+                let items = Vec::<Tv>::from_tv(tv)?;
+                if items.len() != $n {
+                    let got = items.len();
+                    items.into_iter().for_each(free_tv);
+                    return Err(Error::invalid_argument(format!("expected a {}-tuple, got {got} elements", $n)));
+                }
+                let mut it = items.into_iter();
+                // check after decoding everything: so the rest are freed even if one fails.
+                $(let $v = $t::from_tv(it.next().unwrap());)+
+                Ok(($($v.map_err(|e| Error::invalid_argument(format!("tuple element {}: {e}", $i)))?,)+))
+            }
+        }
+
+        impl<$($t: AsTv),+> AsTv for ($($t,)+) {
+            fn as_tv(&self) -> BorrowedTv<'_> {
+                BorrowedTv::list(vec![$(self.$i.as_tv()),+])
+            }
+        }
+    };
+}
+tuple_tv!(1; A a 0);
+tuple_tv!(2; A a 0, B b 1);
+tuple_tv!(3; A a 0, B b 1, C c 2);
+tuple_tv!(4; A a 0, B b 1, C c 2, D d 3);
+tuple_tv!(5; A a 0, B b 1, C c 2, D d 3, E e 4);
+tuple_tv!(6; A a 0, B b 1, C c 2, D d 3, E e 4, F f 5);
 
 impl<T: AsTv> AsTv for Vec<T> {
     fn as_tv(&self) -> BorrowedTv<'_> {

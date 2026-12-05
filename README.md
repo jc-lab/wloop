@@ -6,13 +6,14 @@ The Guest targets Rust (wasm32); the Host targets Node / Go / Kotlin.
 - Design: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - Normative ABI spec: [`spec/ABI.md`](spec/ABI.md)
 
-## Current Status (phase 2)
+## Current Status (phase 3)
 
 | Component | Status |
 |---|---|
 | ABI v1 spec (TV encoding, memory, ownership, reentrancy rules, async) | Finalized |
 | Rust guest crate `wloop` (TV codec, pool allocator, `#[export]`/`#[import]` macros, async runtime) | Done |
 | Node host `@wloop/node` (page manager, sync/async export calls, sync/async Host imports, cancellation) | Done |
+| HTTP example (`wloop-http` + Node `httpImports`): concurrent HTTP requests inside wasm | Done → [`examples/http-fetch`](examples/http-fetch) |
 | Go / Kotlin hosts | Planned |
 
 ## Usage
@@ -75,11 +76,11 @@ rustup target add wasm32-unknown-unknown
 ```
 
 ```bash
-cargo test -p wloop
+cargo test --workspace
 ```
 
 ```bash
-cargo build --release --target wasm32-unknown-unknown -p wloop-conformance
+cargo build --release --target wasm32-unknown-unknown -p wloop-conformance -p http-fetch-guest
 ```
 
 ```bash

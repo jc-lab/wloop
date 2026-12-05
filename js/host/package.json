@@ -17,7 +17,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "build:guest": "cargo build --release --target wasm32-unknown-unknown -p wloop-conformance --manifest-path ../../Cargo.toml",
+    "build:guest": "cargo build --release --target wasm32-unknown-unknown -p wloop-conformance -p http-fetch-guest --manifest-path ../../Cargo.toml",
     "test": "node --test test/*.test.ts"
   },
   "devDependencies": {

@@ -3,7 +3,9 @@ resolver = "3"
 members = [
     "rust/guest/wloop",
     "rust/guest/wloop-macros",
+    "rust/guest/wloop-http",
     "rust/conformance",
+    "examples/http-fetch/guest",
 ]
 
 [workspace.package]
@@ -15,6 +17,7 @@ repository = "https://github.com/jc-lab/wloop"
 [workspace.dependencies]
 wloop = { path = "rust/guest/wloop" }
 wloop-macros = { path = "rust/guest/wloop-macros" }
+wloop-http = { path = "rust/guest/wloop-http" }
 
 # Guest modules are built with panic=abort (spec/ABI.md chapter 10). For test builds, cargo switches this to unwind.
 [profile.dev]

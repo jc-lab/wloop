@@ -325,3 +325,25 @@ SHORT_MAX_LEN 65535
 | `"hi"` @0x110000, owned | `1101_0002_0011_0000` |
 | 70000-byte BYTES, Slice @0x2000, owned | `1003_0000_0000_2000` |
 | ERROR GUEST code 7 (inline) | `3F20_0000_0000_0007` |
+
+## Appendix C. Extension module `wloop_http`
+
+The Host module used by the Guest library `wloop-http`. All Hosts should implement it with the same semantics (SHOULD).
+
+| import | Arguments | Result |
+|---|---|---|
+| `wloop_http.fetch` | `method: STRING`, `url: STRING`, `headers: LIST<LIST[STRING, STRING]>`, `body: BYTES or UNIT`, `timeout_ms: U32 or UNIT` | PROMISE_H → `LIST[status: U32, headers: LIST<LIST[STRING, STRING]>, body: BYTES]` |
+
+- Redirects are followed. If `timeout_ms` is UNIT, the Host default is used.
+- Failures resolve to an ERROR TV.
+
+| Situation | category | code |
+|---|---|---|
+| invalid URL, scheme other than http/https | HOST | 1 |
+| rejected by Host policy (allowlist) | HOST | 2 |
+| connection/transfer failure | HOST | 3 |
+| response body exceeds Host limit | HOST | 4 |
+| timeout | TIMEOUT | 0 |
+| cancelled by Guest | CANCELLED | 0 |
+
+- 4xx/5xx HTTP status codes are not errors (they are returned as a response).
