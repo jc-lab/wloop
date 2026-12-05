@@ -138,7 +138,9 @@ fun httpImports(configure: HttpOptions.() -> Unit = {}): Imports {
             body.get()?.abort(e)
         }
         val res = try {
-            withTimeout(limitMs) { future.await() }
+            // Await a copy: on cancellation await() calls cancel(false), which would complete `future` without
+            // aborting the exchange and turn the cancel(true) in abort() into a no-op.
+            withTimeout(limitMs) { future.copy().await() }
         } catch (e: TimeoutCancellationException) {
             abort(e)
             throw WloopException(Category.TIMEOUT, 0, "$method $u timed out after $limitMs ms", e)
