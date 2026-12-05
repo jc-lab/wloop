@@ -542,7 +542,7 @@ wloop/
 │   │   └── wloop-http/         # async HTTP client (Host module wloop_http)
 │   └── conformance/            # test guest on which every host must produce the same results
 ├── js/
-│   └── host/                   # TypeScript, npm package @wloop/node
+│   └── host/                   # TypeScript, npm package @wloop/host
 ├── go/host/                    # Go module (wazero)
 ├── kotlin/                     # Gradle (Chicory 1.7, bytecode compiler)
 │   └── host/                   # wloop-host (core runtime)

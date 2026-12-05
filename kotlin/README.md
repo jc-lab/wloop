@@ -64,7 +64,7 @@ cargo build --release --target wasm32-unknown-unknown -p wloop-conformance -p ht
 ```
 
 ```bash
-cd kotlin && gradle test
+cd kotlin && ./gradlew test
 ```
 
 To test with the interpreter, set `WLOOP_INTERPRETER=1` (about 20x slower). Run benchmarks with `WLOOP_BENCH=1 gradle test --tests '*BenchTest*' -i`.

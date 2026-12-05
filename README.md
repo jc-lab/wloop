@@ -12,7 +12,7 @@ The Guest targets Rust (wasm32); the Host targets Node / Go / Kotlin.
 |---|---|
 | ABI v1 spec (TV encoding, memory, ownership, reentrancy rules, async) | Finalized |
 | Rust guest crate `wloop` (TV codec, pool allocator, `#[export]`/`#[import]` macros, async runtime) | Done |
-| Node host `@wloop/node` (page manager, sync/async export calls, sync/async Host imports, cancellation) | Done |
+| Node host `@wloop/host` (page manager, sync/async export calls, sync/async Host imports, cancellation) | Done |
 | Go host [`go/host`](go/host) (wazero, one loop goroutine per instance, `context` cancellation, `wloop_http`) | Done |
 | HTTP example (`wloop-http` + Node / Go / Kotlin implementations): concurrent HTTP requests inside wasm | Done → [`examples/http-fetch`](examples/http-fetch) |
 | Kotlin host [`kotlin`](kotlin) (Chicory + bytecode compiler, coroutines, `wloop_http`) | Done |
@@ -51,7 +51,7 @@ async fn lookup_with_timeout(id: u32) -> Result<String, wloop::Error> {
 Host (Node):
 
 ```ts
-import { Wloop, T } from "@wloop/node";
+import { Wloop, T } from "@wloop/host";
 
 const wl = await Wloop.instantiate(wasmBytes, {
   maxPages: 1024,
@@ -126,5 +126,19 @@ cd go/host && go test -race ./...
 ```
 
 ```bash
-cd kotlin && gradle test
+cd kotlin && ./gradlew test
+```
+
+## Release
+
+CI (`.github/workflows/ci.yml`) runs every test above on pushes and pull requests.
+Pushing a `vX.Y.Z` tag runs CI and then publishes that version (`.github/workflows/release.yml`):
+
+| Package | Registry |
+|---|---|
+| `@wloop/host` | npm (trusted publishing; versions with a `-` suffix go to the `next` dist-tag) |
+| `kr.jclab:wloop-host` | Maven Central |
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
 ```

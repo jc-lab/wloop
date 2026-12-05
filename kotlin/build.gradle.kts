@@ -5,4 +5,5 @@
 // Subprojects: host/ = wloop-host (the core runtime).
 plugins {
     kotlin("jvm") version "2.5.0" apply false
+    id("com.vanniktech.maven.publish") version "0.37.0" apply false
 }

@@ -11,7 +11,7 @@ repositories {
 }
 
 dependencies {
-    implementation("kr.jclab.wloop:wloop-host:0.1.0")
+    implementation("kr.jclab:wloop-host:0.1.0-SNAPSHOT")
 }
 
 kotlin {

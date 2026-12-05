@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust guest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - name: Build guest wasm fixtures
+        run: cargo build --release --target wasm32-unknown-unknown -p wloop-conformance -p http-fetch-guest
+      - uses: actions/upload-artifact@v7
+        with:
+          name: guest-wasm
+          path: target/wasm32-unknown-unknown/release/*.wasm
+          if-no-files-found: error
+          retention-days: 7
+
+  node:
+    name: Node host (node ${{ matrix.node }})
+    needs: rust
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    defaults:
+      run:
+        working-directory: js/host
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: guest-wasm
+          path: target/wasm32-unknown-unknown/release
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: js/host/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+
+  go:
+    name: Go host
+    needs: rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: guest-wasm
+          path: target/wasm32-unknown-unknown/release
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/host/go.mod
+          cache-dependency-path: |
+            go/host/go.sum
+            examples/http-fetch/go/go.sum
+      - name: go vet
+        working-directory: go/host
+        run: go vet ./...
+      - name: go test
+        working-directory: go/host
+        run: go test -race ./...
+      - name: Build example
+        run: go build ./examples/http-fetch/go/...
+
+  kotlin:
+    name: Kotlin host
+    needs: rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: guest-wasm
+          path: target/wasm32-unknown-unknown/release
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Test
+        working-directory: kotlin
+        run: ./gradlew test
+      - name: Build example
+        working-directory: examples/http-fetch/kotlin
+        run: ../../../kotlin/gradlew build
