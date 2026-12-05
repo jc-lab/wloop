@@ -1,0 +1,13 @@
+[package]
+name = "wloop-conformance"
+description = "Conformance test guest shared by every wloop host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wloop.workspace = true

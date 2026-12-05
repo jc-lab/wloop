@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = [
+    "rust/guest/wloop",
+    "rust/guest/wloop-macros",
+    "rust/conformance",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/jc-lab/wloop"
+
+[workspace.dependencies]
+wloop = { path = "rust/guest/wloop" }
+wloop-macros = { path = "rust/guest/wloop-macros" }
+
+# Guest modules are built with panic=abort (spec/ABI.md chapter 10). For test builds, cargo switches this to unwind.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1

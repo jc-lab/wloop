@@ -1,0 +1,71 @@
+# wloop
+
+A WebAssembly framework that provides Task-based async processing and pooled memory management.
+The Guest targets Rust (wasm32); the Host targets Node / Go / Kotlin.
+
+- Design: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- Normative ABI spec: [`spec/ABI.md`](spec/ABI.md)
+
+## Current Status (phase 1)
+
+| Component | Status |
+|---|---|
+| ABI v1 spec (TV encoding, memory, ownership, reentrancy rules) | Finalized. The async part is implemented in phase 2 |
+| Rust guest crate `wloop` (TV codec, pool allocator, `#[export]`/`#[import]` macros) | Done |
+| Node host `@wloop/node` (page manager, sync export calls, sync Host imports) | Done |
+| Async (Promise, host loop, timer) | Phase 2 |
+| Go / Kotlin hosts | Planned |
+
+## Usage
+
+Guest (Rust):
+
+```rust
+#[wloop::export]
+fn add(a: i32, b: i32) -> i32 { a + b }
+
+#[wloop::import(module = "app")]
+unsafe extern "C" {
+    fn greet(name: &str) -> String;
+}
+
+#[wloop::export]
+fn hello(name: String) -> Result<String, wloop::Error> {
+    if name.is_empty() { return Err("empty name".into()); }
+    Ok(greet(&name))
+}
+```
+
+Host (Node):
+
+```ts
+import { Wloop, T } from "@wloop/node";
+
+const wl = await Wloop.instantiate(wasmBytes, {
+  maxPages: 1024,
+  imports: { app: { greet: (name: string) => `hello, ${name}` } },
+});
+wl.call("add", 1, 2);            // 3
+wl.call("hello", "wloop");       // "hello, wloop"
+wl.call("echo_u32", T.u32(5));   // with an explicit type
+```
+
+## Build and Test
+
+Requirements: Rust (wasm32-unknown-unknown target), Node 22.18+.
+
+```bash
+rustup target add wasm32-unknown-unknown
+```
+
+```bash
+cargo test -p wloop
+```
+
+```bash
+cargo build --release --target wasm32-unknown-unknown -p wloop-conformance
+```
+
+```bash
+cd js/host && npm install && npm run typecheck && npm test
+```

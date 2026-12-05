@@ -1,0 +1,9 @@
+[package]
+name = "wloop"
+description = "wloop guest runtime: tagged values, pooled allocator, host bindings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wloop-macros.workspace = true
