@@ -6,7 +6,7 @@ The Guest targets Rust (wasm32); the Host targets Node / Go / Kotlin.
 - Design: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - Normative ABI spec: [`spec/ABI.md`](spec/ABI.md)
 
-## Current Status (phase 3)
+## Current Status (phase 3, all three hosts done)
 
 | Component | Status |
 |---|---|
@@ -14,8 +14,8 @@ The Guest targets Rust (wasm32); the Host targets Node / Go / Kotlin.
 | Rust guest crate `wloop` (TV codec, pool allocator, `#[export]`/`#[import]` macros, async runtime) | Done |
 | Node host `@wloop/node` (page manager, sync/async export calls, sync/async Host imports, cancellation) | Done |
 | Go host [`go/host`](go/host) (wazero, one loop goroutine per instance, `context` cancellation, `wloop_http`) | Done |
-| HTTP example (`wloop-http` + Node `httpImports` / Go `HTTPImports`): concurrent HTTP requests inside wasm | Done → [`examples/http-fetch`](examples/http-fetch) |
-| Kotlin host | Planned |
+| HTTP example (`wloop-http` + Node / Go / Kotlin implementations): concurrent HTTP requests inside wasm | Done → [`examples/http-fetch`](examples/http-fetch) |
+| Kotlin host [`kotlin`](kotlin) (Chicory + bytecode compiler, coroutines, `wloop_http`) | Done |
 
 ## Usage
 
@@ -85,9 +85,25 @@ defer cancel()
 name, err := wloop.CallAs[string](ctx2, inst, "lookup_with_timeout", 7)
 ```
 
+Host (Kotlin):
+
+```kotlin
+val wl = Wloop.create(wasmBytes) {
+    maxPages = 1024
+    imports = imports {
+        module("app") {
+            function("greet") { name: String -> "hello, $name" }
+            async("lookup") { id: UInt -> fetchUser(id) }      // suspend
+        }
+    }
+}
+val sum: Int = wl.callAs("add", 1, 2)
+val name = withTimeout(500) { wl.call("lookup_with_timeout", 7u) } // on cancellation, the Guest task and the Host coroutine are cancelled too
+```
+
 ## Build and Test
 
-Requirements: Rust (wasm32-unknown-unknown target), Node 22.18+, Go 1.25+.
+Requirements: Rust (wasm32-unknown-unknown target), Node 22.18+, Go 1.25+, JDK 21 + Gradle 8.14+.
 
 ```bash
 rustup target add wasm32-unknown-unknown
@@ -107,4 +123,8 @@ cd js/host && npm install && npm run typecheck && npm test
 
 ```bash
 cd go/host && go test -race ./...
+```
+
+```bash
+cd kotlin && gradle test
 ```

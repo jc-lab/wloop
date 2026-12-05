@@ -1,6 +1,6 @@
 # wloop Architecture
 
-> Status: v0.1.3 (2026-12-04) — phases 1–3 (memory, sync calls, async, HTTP example) implemented for Node and Go
+> Status: v0.1.3 (2026-12-04) — phases 1–3 (memory, sync calls, async, HTTP example) implemented for Node, Go and Kotlin
 > The normative spec is [`spec/ABI.md`](../spec/ABI.md). If this document disagrees with it, the spec wins.
 > Scope: a framework for Task-based async execution + pooled memory management between Guest (Rust/wasm32) ↔ Host (Node / Go / Kotlin)
 
@@ -353,7 +353,7 @@ loop():                                       # one per instance, runs only on t
 |---|---|---|---|
 | Node | JS array + `queueMicrotask` scheduling | the event loop itself (no separate loop) | none (Promise only) |
 | Go | unbounded event queue (mutex + wake channel) | one loop goroutine per instance blocks until an event arrives. On YIELD it handles queued events first, then polls again | `Call(ctx, …)`: blocks on receiving from a result channel; ctx cancellation → `wloop_cancel` (implemented) |
-| Kotlin | `Channel<Completion>` | `select { completions.onReceive; … }` (suspend) | `runBlocking` wrapper / `CompletableFuture` for Java |
+| Kotlin | unbounded event queue (lock + Condition) | one loop thread per instance. Spins for 50 µs before sleeping in `Condition.await` | `suspend call` / `callBlocking` / `callAsync(): CompletableFuture` for Java. Cancelling the calling coroutine → `wloop_cancel` (implemented) |
 
 ### 8.4 HTTP Call Sequence
 
@@ -472,13 +472,20 @@ title, err := wloop.CallAs[string](ctx, inst, "fetch_title", "https://example.co
 ```
 
 ```kotlin
-// Kotlin
-val wl = Wloop.load(wasmBytes) { maxPages = 1024 }
-wl.import("app", "get_user") { id: Int -> userRepo.find(id) }   // suspend lambda
-val title: String = wl.call("fetch_title", "https://example.com") // suspend
+// Kotlin (implemented: kotlin)
+val wl = Wloop.create(wasmBytes) {
+    maxPages = 1024
+    imports = imports {
+        module("app") {
+            function("greet") { name: String -> "hello, $name" }
+            async("get_user") { id: UInt -> userRepo.find(id) }     // suspend lambda → PROMISE_H
+        }
+    }
+}
+val title: String = wl.callAs("fetch_title", "https://example.com") // suspend; coroutine cancellation → wloop_cancel
 ```
 
-- Async imports in Go/Kotlin run in a separate goroutine / `Dispatchers.IO`, and completion always returns to the owner through the completion queue (R3, R4).
+- Async imports in Go/Kotlin run in a separate goroutine / `Dispatchers.Default` coroutine, and completion always returns to the owner through the completion queue (R3, R4).
 
 ---
 
@@ -519,8 +526,8 @@ Streaming bodies (`body_read` / HANDLE) are deferred to phase 5. For now the Hos
 | Host | Implementation | Cancellation |
 |---|---|---|
 | Node | global `fetch()` + `AbortSignal.any([guest cancel, timeout])`, body size limit, allowlist | Guest `cancel` → `AbortController.abort()` (implemented) |
-| Go | `http.NewRequestWithContext` + goroutine | context cancel |
-| Kotlin | `java.net.http.HttpClient.sendAsync` → `await()` | coroutine Job cancel |
+| Go | `http.NewRequestWithContext` + goroutine | context cancel (implemented) |
+| Kotlin | `java.net.http.HttpClient.sendAsync` → `await()` | coroutine Job cancel → cancel the future + unsubscribe from the body (implemented) |
 
 ## 13. Repository Layout & Roadmap
 
@@ -537,18 +544,19 @@ wloop/
 ├── js/
 │   └── host/                   # TypeScript, npm package @wloop/node
 ├── go/host/                    # Go module (wazero)
-├── kotlin/                     # Gradle (Chicory/Endive)               ← planned
-├── examples/http-fetch/        # concurrent HTTP requests inside wasm (guest + node + go)
+├── kotlin/                     # Gradle (Chicory 1.7, bytecode compiler)
+│   └── host/                   # wloop-host (core runtime)
+├── examples/http-fetch/        # concurrent HTTP requests inside wasm (guest + node + go + kotlin)
 └── docs/
     └── ARCHITECTURE.md
 ```
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0 | Finalize `spec/ABI.md`, TV codec in 3 languages + Rust unit tests | Rust·TS·Go done, Kotlin with its host implementation |
-| 1 | Guest allocator + Host PageManager, sync export calls (Node first) | **Node·Go done** (21 Rust + 40 Node tests, same conformance for Go) |
-| 2 | Executor, PROMISE_G/H, host loop, timer — Node → Go → Kotlin | **Node·Go done** (async tests: 20 Node, 21 Go) |
-| 3 | `wloop_http` + 3 HTTP examples, conformance suite CI | **Node·Go done** (10 HTTP tests each, verified against real URLs) |
+| 0 | Finalize `spec/ABI.md`, TV codec in 3 languages + Rust unit tests | Done (Rust·TS·Go·Kotlin) |
+| 1 | Guest allocator + Host PageManager, sync export calls (Node first) | **Done** (Node·Go·Kotlin pass the same conformance guest) |
+| 2 | Executor, PROMISE_G/H, host loop, timer — Node → Go → Kotlin | **Done** (Node·Go·Kotlin) |
+| 3 | `wloop_http` + 3 HTTP examples, conformance suite CI | **Done** (10 HTTP tests each for Node·Go·Kotlin, verified against real URLs). CI once a remote repository exists |
 | 4 | Cancellation/timeout/trap recovery, instance pool, benchmarks (decide i64 vs split ABI) | |
 | 5 | IDL (WIT subset)-based binding generation, task arena, streaming body | |
 
@@ -562,7 +570,7 @@ wloop/
 | D2 | Default STRUCT codec | MessagePack (mature libraries in all 3 languages) |
 | D3 | Cost of Node i64 (BigInt) | **Decided: keep the single i64 ABI.** Phase 1 measurements show a BigInt round trip across the wasm boundary costs 12ns versus 183ns for a full `call("add")`, so most of the cost is in the JS codec → optimize the codec |
 | D4 | Interface definition approach | Rust macros + hand-written host bindings at first, a WIT-subset IDL later |
-| D5 | Kotlin runtime | Prefer Endive (Chicory's successor); consider compiler mode if performance requires it |
+| D5 | Kotlin runtime | **Decided: Chicory 1.7 + runtime bytecode compiler (default).** The interpreter is about 20x slower on the same tests |
 | D6 | Task arena (bulk page reclamation when a task ends) | Phase 5 optional feature |
 
 ---

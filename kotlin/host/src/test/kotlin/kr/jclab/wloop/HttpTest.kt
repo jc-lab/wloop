@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 JC-Lab
+
+// Runs examples/http-fetch/guest against a local HTTP server (same content as js/host/test/http.test.ts).
+package kr.jclab.wloop
+
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import java.net.InetSocketAddress
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+class HttpTest {
+    private lateinit var server: HttpServer
+    private lateinit var base: String
+    private val slowAborted = AtomicInteger()
+    private val inFlight = AtomicInteger()
+    private val maxInFlight = AtomicInteger()
+
+    private fun HttpExchange.reply(status: Int, body: ByteArray, type: String? = null) {
+        type?.let { responseHeaders.add("content-type", it) }
+        sendResponseHeaders(status, if (body.isEmpty()) -1 else body.size.toLong())
+        responseBody.use { it.write(body) }
+    }
+
+    private fun HttpExchange.query(key: String): String? =
+        requestURI.rawQuery?.split("&")?.map { it.split("=", limit = 2) }?.firstOrNull { it[0] == key }?.getOrNull(1)
+            ?.let { java.net.URLDecoder.decode(it, Charsets.UTF_8) }
+
+    @BeforeTest
+    fun start() {
+        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        server.createContext("/page") { ex ->
+            val name = ex.query("name") ?: "page"
+            val n = inFlight.incrementAndGet()
+            maxInFlight.accumulateAndGet(n, ::maxOf)
+            Thread.sleep((ex.query("delay") ?: "0").toLong())
+            inFlight.decrementAndGet()
+            ex.reply(200, "<html><head><title> $name </title></head><body>hi</body></html>".toByteArray(), "text/html")
+        }
+        server.createContext("/notitle") { it.reply(200, "<p>no title</p>".toByteArray()) }
+        server.createContext("/missing") { it.reply(404, "not found".toByteArray()) }
+        server.createContext("/slow") { ex ->
+            // writes fail when the client disconnects
+            try {
+                ex.sendResponseHeaders(200, 0)
+                repeat(100) {
+                    Thread.sleep(50)
+                    ex.responseBody.write(" ".toByteArray())
+                    ex.responseBody.flush()
+                }
+                ex.responseBody.write("<title>slow</title>".toByteArray())
+                ex.close()
+            } catch (_: Exception) {
+                slowAborted.incrementAndGet()
+            }
+        }
+        server.createContext("/big") { ex -> ex.reply(200, ByteArray(ex.query("n")!!.toInt()) { 'a'.code.toByte() }) }
+        server.createContext("/echo") { ex ->
+            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            ex.reply(200, "${ex.requestMethod} ${ex.requestHeaders.getFirst("content-type")} $body".toByteArray())
+        }
+        server.start()
+        base = "http://127.0.0.1:${server.address.port}"
+    }
+
+    @AfterTest
+    fun stop() = server.stop(0)
+
+    private fun load(configure: HttpOptions.() -> Unit = {}): Wloop =
+        WloopModule(Wasm.bytes("http_fetch_guest.wasm"), WloopConfig().apply {
+            compile = COMPILE
+            imports = httpImports(configure)
+            log = { _, _ -> }
+        }).instantiate()
+
+    @Test
+    fun `fetches a page and extracts the title`() {
+        assertEquals("Hello wloop", load().c("fetch_title", "$base/page?name=Hello%20wloop"))
+    }
+
+    @Test
+    fun `fetches many pages concurrently, keeping order`() {
+        val w = load()
+        maxInFlight.set(0)
+        val urls = List(20) { "$base/page?name=p$it&delay=50" }
+        val t0 = System.nanoTime()
+        assertEquals(List(20) { "p$it" }, w.c("fetch_titles", urls))
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        assertTrue(maxInFlight.get() > 1, "requests should overlap (max in flight ${maxInFlight.get()})")
+        assertTrue(ms < 20 * 50, "took ${ms}ms")
+    }
+
+    @Test
+    fun `returns per-item errors in a batch`() {
+        val r = load().c("fetch_titles", listOf("$base/page?name=ok", "$base/missing", "$base/notitle", "nope://x")) as List<*>
+        assertEquals("ok", r[0])
+        assertErr(r[1] as? Throwable, Category.GUEST, "HTTP 404", 404)
+        assertErr(r[2] as? Throwable, Category.GUEST, "no <title>")
+        assertErr(r[3] as? Throwable, Category.HOST, code = HttpErrorCode.INVALID_URL)
+    }
+
+    @Test
+    fun `POST with body and headers`() {
+        assertEquals("200 POST text/plain 안녕 wloop", load().c("post_echo", "$base/echo", "안녕 wloop"))
+    }
+
+    @Test
+    fun `guest timeout aborts the in-flight HTTP request`() {
+        val w = load()
+        slowAborted.set(0)
+        assertErr(w.err("fetch_title_within", "$base/slow", 100u), Category.TIMEOUT, "timed out after 100 ms")
+        eventually("server sees the connection closed") { slowAborted.get() == 1 }
+        assertEquals(Pending(0, 0), w.pending())
+    }
+
+    @Test
+    fun `host-side cancellation via coroutine timeout`() = runBlocking {
+        val w = load()
+        slowAborted.set(0)
+        assertFailsWith<TimeoutCancellationException> { withTimeout(100) { w.call("fetch_title", "$base/slow") } }
+        withContext(Dispatchers.IO) { eventually("server sees the connection closed") { slowAborted.get() == 1 } }
+    }
+
+    @Test
+    fun `enforces the host allowlist`() {
+        assertErr(load { allow = listOf("example.com") }.err("fetch_title", "$base/page"), Category.HOST, "not allowed: 127\\.0\\.0\\.1", HttpErrorCode.DENIED)
+        assertEquals("ok", load { allowIf = { it.host == "127.0.0.1" } }.c("fetch_title", "$base/page?name=ok"))
+    }
+
+    @Test
+    fun `enforces the body size limit`() {
+        assertErr(load { maxBodyBytes = 1000 }.err("fetch_title", "$base/big?n=5000"), Category.HOST, code = HttpErrorCode.TOO_LARGE)
+    }
+
+    @Test
+    fun `reports connection failures as NETWORK errors`() {
+        assertErr(load().err("fetch_title", "http://127.0.0.1:1/"), Category.HOST, code = HttpErrorCode.NETWORK)
+    }
+
+    @Test
+    fun `large responses flow into guest memory`() {
+        val w = load()
+        assertErr(w.err("fetch_title", "$base/big?n=3000000"), Category.GUEST, "no <title>", 404)
+        assertEquals(Pending(0, 0), w.pending())
+    }
+}
