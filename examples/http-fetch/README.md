@@ -1,11 +1,12 @@
 # Example: Async HTTP Inside wasm
 
-A guest written in Rust sends HTTP requests with `wloop-http`, while the actual transport is handled by the Host (Node's `fetch`).
+A guest written in Rust sends HTTP requests with `wloop-http`, while the actual transport is handled by the Host (Node's `fetch` or Go's `net/http`).
+The same wasm file runs unchanged on both hosts.
 Multiple requests run concurrently, and on timeout or cancellation the in-flight HTTP requests are aborted as well.
 
 ```
-guest (Rust, wasm)                         host (Node)
-fetch_titles(urls) ──► join_all ──► wloop_http.fetch ×N ──► fetch() ×N (concurrently)
+guest (Rust, wasm)                         host (Node / Go)
+fetch_titles(urls) ──► join_all ──► wloop_http.fetch ×N ──► fetch() / http.Client.Do ×N (concurrently)
         ▲                                     │ PROMISE_H
         └──── wloop_resolve ◄──── response ◄───┘
 ```
@@ -20,6 +21,10 @@ cargo build --release --target wasm32-unknown-unknown -p http-fetch-guest
 node examples/http-fetch/node/main.ts https://example.com https://www.rust-lang.org
 ```
 
+```bash
+go run ./examples/http-fetch/go https://example.com https://www.rust-lang.org
+```
+
 ## Guest export
 
 | export | Description |
@@ -29,4 +34,4 @@ node examples/http-fetch/node/main.ts https://example.com https://www.rust-lang.
 | `fetch_title_within(url, limit_ms)` | time limit; the request is cancelled if it is exceeded |
 | `post_echo(url, body)` | POST request, then `"<status> <body>"` |
 
-Tests: `js/host/test/http.test.ts` (uses a local HTTP server).
+Tests: `js/host/test/http.test.ts`, `go/host/http_test.go` (uses a local HTTP server).

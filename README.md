@@ -13,8 +13,9 @@ The Guest targets Rust (wasm32); the Host targets Node / Go / Kotlin.
 | ABI v1 spec (TV encoding, memory, ownership, reentrancy rules, async) | Finalized |
 | Rust guest crate `wloop` (TV codec, pool allocator, `#[export]`/`#[import]` macros, async runtime) | Done |
 | Node host `@wloop/node` (page manager, sync/async export calls, sync/async Host imports, cancellation) | Done |
-| HTTP example (`wloop-http` + Node `httpImports`): concurrent HTTP requests inside wasm | Done → [`examples/http-fetch`](examples/http-fetch) |
-| Go / Kotlin hosts | Planned |
+| Go host [`go/host`](go/host) (wazero, one loop goroutine per instance, `context` cancellation, `wloop_http`) | Done |
+| HTTP example (`wloop-http` + Node `httpImports` / Go `HTTPImports`): concurrent HTTP requests inside wasm | Done → [`examples/http-fetch`](examples/http-fetch) |
+| Kotlin host | Planned |
 
 ## Usage
 
@@ -67,9 +68,26 @@ await wl.callAsync("lookup_with_timeout", 7);       // async export
 await wl.invoke("lookup_with_timeout", [7], { signal: AbortSignal.timeout(500) });
 ```
 
+Host (Go):
+
+```go
+inst, err := wloop.New(ctx, wasmBytes, wloop.Config{
+	MaxPages: 1024,
+	Imports: wloop.Imports{"app": {
+		"greet":  wloop.Func(func(name string) string { return "hello, " + name }),
+		"lookup": wloop.AsyncFunc(func(ctx context.Context, id uint32) (string, error) { return fetchUser(ctx, id) }),
+	}},
+})
+defer inst.Close(ctx)
+sum, err := wloop.CallAs[int32](ctx, inst, "add", 1, 2)               // 3
+ctx2, cancel := context.WithTimeout(ctx, 500*time.Millisecond)        // when the time is up, the Guest task and the Host operation are cancelled
+defer cancel()
+name, err := wloop.CallAs[string](ctx2, inst, "lookup_with_timeout", 7)
+```
+
 ## Build and Test
 
-Requirements: Rust (wasm32-unknown-unknown target), Node 22.18+.
+Requirements: Rust (wasm32-unknown-unknown target), Node 22.18+, Go 1.25+.
 
 ```bash
 rustup target add wasm32-unknown-unknown
@@ -85,4 +103,8 @@ cargo build --release --target wasm32-unknown-unknown -p wloop-conformance -p ht
 
 ```bash
 cd js/host && npm install && npm run typecheck && npm test
+```
+
+```bash
+cd go/host && go test -race ./...
 ```

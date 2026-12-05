@@ -1,6 +1,6 @@
 # wloop Architecture
 
-> Status: v0.1.3 (2026-12-04) — phases 1–3 (memory, sync calls, async, HTTP example) implemented for Node
+> Status: v0.1.3 (2026-12-04) — phases 1–3 (memory, sync calls, async, HTTP example) implemented for Node and Go
 > The normative spec is [`spec/ABI.md`](../spec/ABI.md). If this document disagrees with it, the spec wins.
 > Scope: a framework for Task-based async execution + pooled memory management between Guest (Rust/wasm32) ↔ Host (Node / Go / Kotlin)
 
@@ -352,7 +352,7 @@ loop():                                       # one per instance, runs only on t
 | Host | Completion queue | Wait strategy | Sync API |
 |---|---|---|---|
 | Node | JS array + `queueMicrotask` scheduling | the event loop itself (no separate loop) | none (Promise only) |
-| Go | `chan completion` | `select { case c := <-completions; case <-ctx.Done() }` | `CallSync(ctx, …)`: blocks on channel receive |
+| Go | unbounded event queue (mutex + wake channel) | one loop goroutine per instance blocks until an event arrives. On YIELD it handles queued events first, then polls again | `Call(ctx, …)`: blocks on receiving from a result channel; ctx cancellation → `wloop_cancel` (implemented) |
 | Kotlin | `Channel<Completion>` | `select { completions.onReceive; … }` (suspend) | `runBlocking` wrapper / `CompletableFuture` for Java |
 
 ### 8.4 HTTP Call Sequence
@@ -460,10 +460,15 @@ const title: string = await wl.call("fetch_title", "https://example.com");
 ```
 
 ```go
-// Go
-wl, _ := wloop.Load(ctx, wasmBytes, wloop.Options{MaxPages: 1024})
-wl.ImportAsync("app", "get_user", func(ctx context.Context, args []wloop.Value) (wloop.Value, error) { ... })
-title, err := wl.Call(ctx, "fetch_title", wloop.String("https://example.com")) // ctx cancellation → wloop_cancel
+// Go (implemented: go/host)
+inst, _ := wloop.New(ctx, wasmBytes, wloop.Config{
+    MaxPages: 1024,
+    Imports: wloop.Imports{"app": {
+        "greet":    wloop.Func(func(name string) string { return "hello, " + name }),
+        "get_user": wloop.AsyncFunc(func(ctx context.Context, id uint32) (User, error) { return db.Find(ctx, id) }), // goroutine → PROMISE_H
+    }},
+})
+title, err := wloop.CallAs[string](ctx, inst, "fetch_title", "https://example.com") // ctx cancellation → wloop_cancel
 ```
 
 ```kotlin
@@ -530,20 +535,20 @@ wloop/
 │   │   └── wloop-http/         # async HTTP client (Host module wloop_http)
 │   └── conformance/            # test guest on which every host must produce the same results
 ├── js/
-│   └── host/                   # TypeScript, npm package @wloop/node   ← phase 1 implemented
-├── go/host/                    # Go module (wazero)                    ← planned
+│   └── host/                   # TypeScript, npm package @wloop/node
+├── go/host/                    # Go module (wazero)
 ├── kotlin/                     # Gradle (Chicory/Endive)               ← planned
-├── examples/http-fetch/        # concurrent HTTP requests inside wasm (guest + node)
+├── examples/http-fetch/        # concurrent HTTP requests inside wasm (guest + node + go)
 └── docs/
     └── ARCHITECTURE.md
 ```
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0 | Finalize `spec/ABI.md`, TV codec in 3 languages + Rust unit tests | Rust·TS done, Go·Kotlin with each host implementation |
-| 1 | Guest allocator + Host PageManager, sync export calls (Node first) | **Node done** (21 Rust + 40 Node tests) |
-| 2 | Executor, PROMISE_G/H, host loop, timer — Node → Go → Kotlin | **Node done** (20 async tests) |
-| 3 | `wloop_http` + 3 HTTP examples, conformance suite CI | **Node done** (10 HTTP tests, verified against real URLs) |
+| 0 | Finalize `spec/ABI.md`, TV codec in 3 languages + Rust unit tests | Rust·TS·Go done, Kotlin with its host implementation |
+| 1 | Guest allocator + Host PageManager, sync export calls (Node first) | **Node·Go done** (21 Rust + 40 Node tests, same conformance for Go) |
+| 2 | Executor, PROMISE_G/H, host loop, timer — Node → Go → Kotlin | **Node·Go done** (async tests: 20 Node, 21 Go) |
+| 3 | `wloop_http` + 3 HTTP examples, conformance suite CI | **Node·Go done** (10 HTTP tests each, verified against real URLs) |
 | 4 | Cancellation/timeout/trap recovery, instance pool, benchmarks (decide i64 vs split ABI) | |
 | 5 | IDL (WIT subset)-based binding generation, task arena, streaming body | |
 
