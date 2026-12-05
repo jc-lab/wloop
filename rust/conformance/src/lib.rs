@@ -12,6 +12,10 @@
 //! | `app.add(a: I32, b: I32) -> I32` | `a + b` |
 //! | `app.fail(msg: STRING) -> ERROR` | throws an error with `msg` as the message |
 //! | `app.echo(v: any) -> any` | returns the received value as is (copies the borrowed value and returns it OWNED) |
+//! | `app.add_async(a: I32, b: I32) -> PROMISE_H(I32)` | `a + b`, asynchronously |
+//! | `app.fail_async(msg: STRING) -> PROMISE_H(ERROR)` | fails asynchronously |
+//! | `app.slow(ms: U32) -> PROMISE_H(U32)` | completes with `ms` after `ms`. Counts cancellations if cancelled |
+//! | `app.never() -> PROMISE_H` | never completes |
 
 use wloop::{Error, Struct, Tv};
 
@@ -308,4 +312,119 @@ fn hold_mib(mib: u32) -> bool {
     v.resize(mib as usize * 1024 * 1024, 1);
     std::mem::forget(v);
     true
+}
+
+// ---------------------------------------------------------------------------
+// Async (spec section 6)
+// ---------------------------------------------------------------------------
+
+use wloop::rt;
+
+#[wloop::import(module = "app")]
+unsafe extern "C" {
+    async fn add_async(a: i32, b: i32) -> i32;
+    async fn fail_async(msg: &str) -> Result<String, Error>;
+    async fn slow(ms: u32) -> u32;
+    async fn never();
+}
+
+/// Finishes on the first poll → the value must be returned directly without a PROMISE.
+#[wloop::export]
+async fn ready_now(v: i32) -> i32 {
+    v * 2
+}
+
+#[wloop::export]
+async fn sleep_then(ms: u32, v: String) -> String {
+    rt::sleep(ms).await;
+    v
+}
+
+#[wloop::export]
+async fn async_add_via_host(a: i32, b: i32) -> i32 {
+    add_async(a, b).await
+}
+
+#[wloop::export]
+async fn async_fail_via_host(msg: String) -> String {
+    match fail_async(&msg).await {
+        Ok(v) => format!("unexpected ok: {v}"),
+        Err(e) => format!("caught {}: {}", e.category_name(), e.message.unwrap_or_default()),
+    }
+}
+
+#[wloop::export]
+async fn async_fail(code: u32, msg: String) -> Result<(), Error> {
+    rt::sleep(1).await;
+    Err(Error::guest(code, msg))
+}
+
+/// Runs `n` sleeps concurrently and returns the elapsed time (ms).
+#[wloop::export]
+async fn parallel_sleeps(n: u32, ms: u32) -> i64 {
+    let start = rt::now_ms();
+    rt::join_all((0..n).map(|_| rt::sleep(ms))).await;
+    rt::now_ms() - start
+}
+
+/// Runs `n` async Host calls concurrently.
+#[wloop::export]
+async fn parallel_host_adds(n: u32) -> i64 {
+    let r = rt::join_all((0..n as i32).map(|i| add_async(i, i))).await;
+    r.iter().map(|&v| v as i64).sum()
+}
+
+/// Tries to finish a Host operation taking `work_ms` within `limit_ms`. On timeout, the Host operation is cancelled.
+#[wloop::export]
+async fn slow_with_timeout(work_ms: u32, limit_ms: u32) -> Result<u32, Error> {
+    rt::timeout(limit_ms, slow(work_ms)).await
+}
+
+#[wloop::export]
+async fn wait_never() {
+    never().await
+}
+
+/// Waits forever with no Host operation pending → DEADLOCK.
+#[wloop::export]
+async fn wait_forever() {
+    std::future::pending::<()>().await
+}
+
+/// Yields `n` times (poll budget / YIELD test).
+#[wloop::export]
+async fn yield_many(n: u32) -> u32 {
+    for _ in 0..n {
+        rt::yield_now().await;
+    }
+    n
+}
+
+#[wloop::export]
+async fn panic_later(ms: u32) {
+    rt::sleep(ms).await;
+    panic!("late panic");
+}
+
+/// Spawns a background task and returns immediately. The task logs after `ms`.
+#[wloop::export]
+fn spawn_logger(ms: u32, msg: String) {
+    rt::spawn(async move {
+        rt::sleep(ms).await;
+        wloop::info!("{msg}");
+    });
+}
+
+/// Sends and receives large data inside an async export.
+#[wloop::export]
+async fn async_echo_bytes(ms: u32, data: Vec<u8>) -> Vec<u8> {
+    rt::sleep(ms).await;
+    data
+}
+
+/// `[live tasks, ready tasks, host waits, outstanding promise cells]`
+#[wloop::export]
+fn rt_stats() -> Vec<u32> {
+    let (a, b, c, d) = rt::stats();
+    vec![a as u32, b as u32, c as u32, d as u32]
 }

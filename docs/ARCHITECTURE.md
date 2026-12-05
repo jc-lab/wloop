@@ -1,6 +1,6 @@
 # wloop Architecture
 
-> Status: v0.1.1 (2026-12-04) — phase 1 (memory, sync calls) implemented for Node
+> Status: v0.1.2 (2026-12-04) — phases 1–2 (memory, sync calls, async) implemented for Node
 > The normative spec is [`spec/ABI.md`](../spec/ABI.md). If this document disagrees with it, the spec wins.
 > Scope: a framework for Task-based async execution + pooled memory management between Guest (Rust/wasm32) ↔ Host (Node / Go / Kotlin)
 
@@ -539,7 +539,7 @@ wloop/
 |---|---|---|
 | 0 | Finalize `spec/ABI.md`, TV codec in 3 languages + Rust unit tests | Rust·TS done, Go·Kotlin with each host implementation |
 | 1 | Guest allocator + Host PageManager, sync export calls (Node first) | **Node done** (21 Rust + 40 Node tests) |
-| 2 | Executor, PROMISE_G/H, host loop, timer — Node → Go → Kotlin | |
+| 2 | Executor, PROMISE_G/H, host loop, timer — Node → Go → Kotlin | **Node done** (20 async tests) |
 | 3 | `wloop_http` + 3 HTTP examples, conformance suite CI | |
 | 4 | Cancellation/timeout/trap recovery, instance pool, benchmarks (decide i64 vs split ABI) | |
 | 5 | IDL (WIT subset)-based binding generation, task arena, streaming body | |

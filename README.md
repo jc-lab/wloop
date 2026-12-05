@@ -6,14 +6,13 @@ The Guest targets Rust (wasm32); the Host targets Node / Go / Kotlin.
 - Design: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - Normative ABI spec: [`spec/ABI.md`](spec/ABI.md)
 
-## Current Status (phase 1)
+## Current Status (phase 2)
 
 | Component | Status |
 |---|---|
-| ABI v1 spec (TV encoding, memory, ownership, reentrancy rules) | Finalized. The async part is implemented in phase 2 |
-| Rust guest crate `wloop` (TV codec, pool allocator, `#[export]`/`#[import]` macros) | Done |
-| Node host `@wloop/node` (page manager, sync export calls, sync Host imports) | Done |
-| Async (Promise, host loop, timer) | Phase 2 |
+| ABI v1 spec (TV encoding, memory, ownership, reentrancy rules, async) | Finalized |
+| Rust guest crate `wloop` (TV codec, pool allocator, `#[export]`/`#[import]` macros, async runtime) | Done |
+| Node host `@wloop/node` (page manager, sync/async export calls, sync/async Host imports, cancellation) | Done |
 | Go / Kotlin hosts | Planned |
 
 ## Usage
@@ -34,6 +33,17 @@ fn hello(name: String) -> Result<String, wloop::Error> {
     if name.is_empty() { return Err("empty name".into()); }
     Ok(greet(&name))
 }
+
+// Async: a Host function may return a Promise, and the Guest awaits it.
+#[wloop::import(module = "app")]
+unsafe extern "C" {
+    async fn lookup(id: u32) -> Result<String, wloop::Error>;
+}
+
+#[wloop::export]
+async fn lookup_with_timeout(id: u32) -> Result<String, wloop::Error> {
+    wloop::rt::timeout(1_000, lookup(id)).await?   // on timeout, the Host operation is cancelled via AbortSignal
+}
 ```
 
 Host (Node):
@@ -43,11 +53,17 @@ import { Wloop, T } from "@wloop/node";
 
 const wl = await Wloop.instantiate(wasmBytes, {
   maxPages: 1024,
-  imports: { app: { greet: (name: string) => `hello, ${name}` } },
+  imports: {
+    app: {
+      greet: (name: string) => `hello, ${name}`,
+      lookup: async (id: number, ctx) => (await fetch(`https://example.com/u/${id}`, { signal: ctx.signal })).text(),
+    },
+  },
 });
-wl.call("add", 1, 2);            // 3
-wl.call("hello", "wloop");       // "hello, wloop"
-wl.call("echo_u32", T.u32(5));   // with an explicit type
+wl.call("add", 1, 2);                               // 3
+wl.call("echo_u32", T.u32(5));                      // with an explicit type
+await wl.callAsync("lookup_with_timeout", 7);       // async export
+await wl.invoke("lookup_with_timeout", [7], { signal: AbortSignal.timeout(500) });
 ```
 
 ## Build and Test

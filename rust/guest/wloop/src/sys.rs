@@ -15,6 +15,67 @@ mod imp {
         pub fn log(level: i32, msg: i64);
         #[link_name = "abort"]
         pub fn abort(msg: i64);
+        #[link_name = "promise_settled"]
+        pub fn promise_settled(promise: i64);
+        #[link_name = "cancel"]
+        pub fn cancel(promise: i64);
+        #[link_name = "timer"]
+        pub fn timer(ms: i32) -> i64;
+        #[link_name = "now"]
+        pub fn now() -> i64;
+    }
+}
+
+/// `wloop.promise_settled` (spec 6.2).
+#[inline]
+pub fn promise_settled(promise: crate::Tv) {
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        imp::promise_settled(promise.to_raw())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = promise;
+    }
+}
+
+/// `wloop.cancel` (spec 6.3).
+#[inline]
+pub fn cancel(promise: crate::Tv) {
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        imp::cancel(promise.to_raw())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = promise;
+    }
+}
+
+/// `wloop.timer`: PROMISE_H that resolves to UNIT after `ms`.
+#[inline]
+pub fn timer(ms: u32) -> crate::Tv {
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        crate::Tv::from_raw(imp::timer(ms as i32))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = ms;
+        crate::Tv::UNIT
+    }
+}
+
+/// `wloop.now`: Host monotonic clock (ms, raw i64).
+#[inline]
+pub fn now() -> i64 {
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        imp::now()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        0
     }
 }
 
@@ -125,5 +186,40 @@ mod exports {
     #[unsafe(no_mangle)]
     pub extern "C" fn wloop_free_tv(tv: i64) {
         crate::free_tv(Tv::from_raw(tv))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn wloop_poll(budget: i32) -> i32 {
+        crate::rt::poll(budget.max(1) as u32)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn wloop_resolve(promise: i64, result: i64) {
+        crate::rt::resolve(Tv::from_raw(promise), Tv::from_raw(result))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn wloop_resolve_batch(ptr: i32, n: i32) {
+        let (p, n) = (ptr as u32 as usize, n as u32 as usize);
+        if p == 0 || n == 0 {
+            return;
+        }
+        // read everything first, free the array, then resolve (allocation may happen during resolve).
+        let entries: Vec<(u64, u64)> =
+            (0..n).map(|i| unsafe { ((p as *const u64).add(2 * i).read(), (p as *const u64).add(2 * i + 1).read()) }).collect();
+        unsafe { std::alloc::dealloc(p as *mut u8, Layout::from_size_align_unchecked(n * 16, 8)) };
+        for (promise, result) in entries {
+            crate::rt::resolve(Tv(promise), Tv(result));
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn wloop_cancel(promise: i64) {
+        crate::rt::cancel(Tv::from_raw(promise))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn wloop_promise_release(promise: i64) {
+        crate::rt::release(Tv::from_raw(promise))
     }
 }

@@ -1,14 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 JC-Lab
 
-// wloop instance: loading, import wiring, export calls (spec/ABI.md chapter 4, chapters 7–10).
+// wloop instance: loading, import wiring, export calls, async loop (spec/ABI.md chapter 4, chapters 6–10).
 
 import { decode, encode, encodeHostError, errorInline, type GuestMemory } from "./codec.ts";
 import { WloopError } from "./errors.ts";
 import { PageError, PageManager, type PageStats } from "./page-manager.ts";
-import { ABI_VERSION, Category, Kind, PAGE, fromRaw, isOwned, splitTv } from "./tv.ts";
+import { ABI_VERSION, Category, Kind, PAGE, fromRaw, isOwned, makeTv, splitTv } from "./tv.ts";
 
-/** Host function. Arguments are decoded JS values; the return value is encoded. Throwing produces a HOST error. */
+/** Host function call info. Passed as the last argument to user Host functions. */
+export interface HostCallContext {
+  readonly module: string;
+  readonly name: string;
+  /** Aborted when the Guest no longer waits for the result (cancellation/timeout). Created on first access. */
+  readonly signal: AbortSignal;
+}
+
+/**
+ * Host function. Arguments are decoded JS values, followed by a {@link HostCallContext}.
+ * Returning a value completes synchronously; returning a Promise makes it async (PROMISE_H). Throwing produces a HOST error.
+ */
 export type HostFunction = (...args: any[]) => unknown;
 
 export type LogLevel = 0 | 1 | 2 | 3 | 4;
@@ -21,6 +32,18 @@ export interface WloopOptions {
   imports?: Record<string, Record<string, HostFunction>>;
   /** Guest log handler. Defaults to console. */
   log?: (level: LogLevel, message: string) => void;
+  /** Maximum number of tasks to run per `wloop_poll` (default 64). */
+  pollBudget?: number;
+  /**
+   * Whether to fail calls that can never finish with DEADLOCK (default true, spec 6.4).
+   * Turn off if an export is designed to be woken only by another export call.
+   */
+  detectDeadlock?: boolean;
+}
+
+export interface InvokeOptions {
+  /** When aborted, cancels the Guest task and ends with a CANCELLED error. */
+  signal?: AbortSignal;
 }
 
 type CoreExports = {
@@ -30,15 +53,55 @@ type CoreExports = {
   wloop_alloc: (size: number, align: number) => number;
   wloop_free: (ptr: number, size: number, align: number) => void;
   wloop_free_tv: (tv: bigint) => void;
+  wloop_poll: (budget: number) => number;
+  wloop_resolve: (promise: bigint, result: bigint) => void;
+  wloop_resolve_batch: (ptr: number, n: number) => void;
+  wloop_cancel: (promise: bigint) => void;
+  wloop_promise_release: (promise: bigint) => void;
 };
 
-const CORE_EXPORTS = ["wloop_abi_version", "wloop_init", "wloop_alloc", "wloop_free", "wloop_free_tv"] as const;
+const CORE_EXPORTS = [
+  "wloop_abi_version",
+  "wloop_init",
+  "wloop_alloc",
+  "wloop_free",
+  "wloop_free_tv",
+  "wloop_poll",
+  "wloop_resolve",
+  "wloop_resolve_batch",
+  "wloop_cancel",
+  "wloop_promise_release",
+] as const;
+
+/** PromiseCell.state (spec 6.1). */
+const CELL_RESOLVED = 1;
+const CELL_REJECTED = 2;
+
+interface Deferred {
+  resolve(v: unknown): void;
+  reject(e: unknown): void;
+  cleanup?: () => void;
+}
+
+/** An in-flight Host async operation (PROMISE_H). */
+interface HostOp {
+  cancel(): void;
+}
+
+interface Completion {
+  promise: bigint;
+  value: unknown;
+  failed: boolean;
+}
 
 function defaultLog(level: LogLevel, message: string): void {
   const line = `[wloop:${LOG_LEVELS[level] ?? level}] ${message}`;
   if (level >= 3) console.error(line);
   else console.log(line);
 }
+
+const isThenable = (v: unknown): v is PromiseLike<unknown> =>
+  v !== null && (typeof v === "object" || typeof v === "function") && typeof (v as PromiseLike<unknown>).then === "function";
 
 /** A single wloop guest module instance. Use from a single thread only (spec chapter 9). */
 export class Wloop {
@@ -54,10 +117,22 @@ export class Wloop {
   #view = new DataView(new ArrayBuffer(0));
   /** Whether Guest code is running (reentrancy detection). */
   #inGuest = false;
-  /** Whether an import is currently running (R1). */
-  #inImport = false;
   #poisoned: WloopError | undefined;
   #abortMessage: string | undefined;
+
+  // ---- async state ----
+  /** Guest promises whose results the Host is waiting for (key: PROMISE_G TV). */
+  readonly #guestPending = new Map<bigint, Deferred>();
+  /** Host operations the Guest is waiting on (key: PROMISE_H TV). */
+  readonly #hostOps = new Map<bigint, HostOp>();
+  /** Host operations that finished but are not yet delivered to the Guest. */
+  #completions: Completion[] = [];
+  /** Guest promises reported via `promise_settled` during poll. */
+  #settled: bigint[] = [];
+  /** Guest promises to `wloop_cancel` on the next pump. */
+  #cancels: bigint[] = [];
+  #nextHostId = 1;
+  #pumpScheduled = false;
 
   private constructor(module: WebAssembly.Module, options: WloopOptions) {
     this.module = module;
@@ -115,15 +190,85 @@ export class Wloop {
     return this.#pages;
   }
 
+  /** Raw instance (for advanced use and debugging). */
+  get instance(): WebAssembly.Instance {
+    return this.#instance;
+  }
+
   stats(): PageStats {
     return this.#pages.stats();
   }
 
+  /** Number of in-flight async operations. */
+  get pending(): { guestPromises: number; hostOps: number } {
+    return { guestPromises: this.#guestPending.size, hostOps: this.#hostOps.size };
+  }
+
   /**
-   * Calls a sync export. Arguments are JS values (use `T.u32(…)` etc. to specify a type if needed).
+   * Calls an export synchronously. Arguments are JS values (typed with `T.u32(…)` etc. when needed).
    * Throws WloopError if the Guest returns ERROR.
+   * Async exports can be called too if they finish on the first poll, but INVALID_ARGUMENT is thrown if they need to wait → use `callAsync`.
    */
   call(name: string, ...args: unknown[]): unknown {
+    const tv = this.#callRaw(name, args);
+    this.#schedulePump(); // a background task may have been created
+    if (splitTv(tv).kind === Kind.PROMISE_G) {
+      this.#guestCall(() => this.#core.wloop_cancel(tv));
+      throw WloopError.invalidArgument(`export "${name}" did not complete synchronously; use callAsync()`);
+    }
+    return this.#takeResult(tv);
+  }
+
+  /** Calls an export and returns the result as a Promise. Works for sync exports too. */
+  callAsync(name: string, ...args: unknown[]): Promise<unknown> {
+    return this.invoke(name, args);
+  }
+
+  /** Options variant of {@link callAsync}. */
+  invoke(name: string, args: unknown[], options: InvokeOptions = {}): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const { signal } = options;
+      if (signal?.aborted) {
+        reject(cancelledError(signal));
+        return;
+      }
+      let tv: bigint;
+      try {
+        tv = this.#callRaw(name, args);
+      } catch (e) {
+        reject(e);
+        return;
+      }
+      this.#schedulePump();
+      if (splitTv(tv).kind !== Kind.PROMISE_G) {
+        try {
+          resolve(this.#takeResult(tv));
+        } catch (e) {
+          reject(e);
+        }
+        return;
+      }
+      const d: Deferred = { resolve, reject };
+      if (signal) {
+        const onAbort = () => {
+          if (this.#guestPending.delete(tv)) {
+            this.#cancels.push(tv);
+            this.#schedulePump();
+            reject(cancelledError(signal));
+          }
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        d.cleanup = () => signal.removeEventListener("abort", onAbort);
+      }
+      this.#guestPending.set(tv, d);
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Calls
+  // -------------------------------------------------------------------------
+
+  #callRaw(name: string, args: unknown[]): bigint {
     this.#checkUsable();
     if (this.#inGuest) {
       throw WloopError.invalidArgument(`re-entrant call to "${name}" while the guest is running (spec R1)`);
@@ -133,7 +278,6 @@ export class Wloop {
     if (args.length !== fn.length) {
       throw WloopError.invalidArgument(`export "${name}" takes ${fn.length} argument(s), got ${args.length}`);
     }
-
     const encoded: bigint[] = [];
     try {
       for (const a of args) encoded.push(encode(this.#mem, a));
@@ -141,8 +285,11 @@ export class Wloop {
       for (const t of encoded) this.#mem.freeTv(t);
       throw e;
     }
+    return fromRaw(this.#guestCall(() => fn(...encoded)));
+  }
 
-    const tv = fromRaw(this.#guestCall(() => fn(...encoded)));
+  /** Decodes and frees an OWNED TV. Throws if it is an ERROR. */
+  #takeResult(tv: bigint): unknown {
     let value: unknown;
     try {
       value = decode(this.#mem, tv);
@@ -153,6 +300,153 @@ export class Wloop {
     return value;
   }
 
+  // -------------------------------------------------------------------------
+  // Async loop (spec 6.4): polls the Guest only when there are completion events.
+  // -------------------------------------------------------------------------
+
+  #schedulePump(macro = false): void {
+    if (this.#pumpScheduled || this.#poisoned) return;
+    this.#pumpScheduled = true;
+    const run = () => {
+      this.#pumpScheduled = false;
+      this.#pump();
+    };
+    // After YIELD, yield to a macrotask so I/O can run.
+    if (macro) setImmediate(run);
+    else queueMicrotask(run);
+  }
+
+  #pump(): void {
+    if (this.#poisoned) return;
+    try {
+      for (const p of this.#cancels.splice(0)) this.#guestCall(() => this.#core.wloop_cancel(p));
+      this.#deliverCompletions();
+      const status = this.#guestCall(() => this.#core.wloop_poll(this.#options.pollBudget ?? 64));
+      this.#drainSettled();
+      if (status === 1) {
+        this.#schedulePump(true);
+        return;
+      }
+      if (this.#completions.length || this.#cancels.length) {
+        this.#schedulePump();
+        return;
+      }
+      this.#checkDeadlock();
+    } catch {
+      // #guestCall has already poisoned the instance and failed all pending calls.
+    }
+  }
+
+  #deliverCompletions(): void {
+    const batch = this.#completions.splice(0);
+    if (batch.length === 0) return;
+    const pairs: Array<[bigint, bigint]> = batch.map((c) => [
+      c.promise,
+      c.failed ? encodeHostError(this.#mem, c.value) : this.#encodeOrError(c.value),
+    ]);
+    if (pairs.length === 1) {
+      const [p, r] = pairs[0];
+      this.#guestCall(() => this.#core.wloop_resolve(p, r));
+      return;
+    }
+    let arr: number;
+    try {
+      arr = this.#alloc(pairs.length * 16, 8);
+    } catch {
+      for (const [p, r] of pairs) this.#guestCall(() => this.#core.wloop_resolve(p, r));
+      return;
+    }
+    const dv = this.#mem.view();
+    pairs.forEach(([p, r], i) => {
+      dv.setBigUint64(arr + i * 16, p, true);
+      dv.setBigUint64(arr + i * 16 + 8, r, true);
+    });
+    this.#guestCall(() => this.#core.wloop_resolve_batch(arr, pairs.length));
+  }
+
+  #encodeOrError(v: unknown): bigint {
+    try {
+      return encode(this.#mem, v);
+    } catch (e) {
+      return encodeHostError(this.#mem, e);
+    }
+  }
+
+  /** Fetches the results of Guest promises settled during poll and settles the JS Promises. */
+  #drainSettled(): void {
+    for (const p of this.#settled.splice(0)) {
+      const d = this.#guestPending.get(p);
+      if (!d) {
+        // The waiter already cancelled: discard the result and return the cell.
+        this.#guestCall(() => this.#core.wloop_cancel(p));
+        continue;
+      }
+      this.#guestPending.delete(p);
+      d.cleanup?.();
+      const cell = splitTv(p).payload;
+      const dv = this.#mem.view();
+      const state = dv.getUint8(cell);
+      const result = dv.getBigUint64(cell + 8, true);
+      try {
+        if (state !== CELL_RESOLVED && state !== CELL_REJECTED) {
+          throw WloopError.trap(`promise settled with unexpected state ${state}`);
+        }
+        let value: unknown;
+        try {
+          value = this.#takeResult(result);
+        } finally {
+          this.#guestCall(() => this.#core.wloop_promise_release(p));
+        }
+        d.resolve(value);
+      } catch (e) {
+        d.reject(e);
+      }
+    }
+  }
+
+  #checkDeadlock(): void {
+    if (this.#options.detectDeadlock === false) return;
+    if (this.#guestPending.size === 0 || this.#hostOps.size > 0) return;
+    const err = new WloopError(Category.DEADLOCK, 0, "guest is waiting but no host operation is pending");
+    for (const [p, d] of this.#guestPending) {
+      this.#guestPending.delete(p);
+      d.cleanup?.();
+      this.#guestCall(() => this.#core.wloop_cancel(p));
+      d.reject(err);
+    }
+  }
+
+  /** Host operation finished → deliver it to the Guest on the next pump. */
+  #complete(promise: bigint, value: unknown, failed: boolean): void {
+    if (!this.#hostOps.delete(promise)) return; // the Guest already cancelled
+    this.#completions.push({ promise, value, failed });
+    this.#schedulePump();
+  }
+
+  /** Registers a new Host promise and creates a PROMISE_H TV. */
+  #startHostOp(op: HostOp): bigint {
+    const id = this.#nextHostId;
+    this.#nextHostId = id >= 0xffffffff ? 1 : id + 1;
+    const tv = makeTv(Kind.PROMISE_H, 0, 1, id);
+    this.#hostOps.set(tv, op);
+    return tv;
+  }
+
+  #failAll(err: WloopError): void {
+    for (const d of this.#guestPending.values()) {
+      d.cleanup?.();
+      d.reject(err);
+    }
+    this.#guestPending.clear();
+    for (const op of this.#hostOps.values()) op.cancel();
+    this.#hostOps.clear();
+    this.#completions = [];
+    this.#settled = [];
+    this.#cancels = [];
+  }
+
+  // -------------------------------------------------------------------------
+  // Wiring
   // -------------------------------------------------------------------------
 
   #attach(instance: WebAssembly.Instance): void {
@@ -190,15 +484,11 @@ export class Wloop {
     }
 
     const init = fromRaw(this.#guestCall(() => this.#core.wloop_init()));
-    if (splitTv(init).kind === Kind.ERROR) {
-      const err = decode(this.#mem, init) as WloopError;
-      if (isOwned(init)) this.#mem.freeTv(init);
-      throw err;
-    }
+    if (splitTv(init).kind === Kind.ERROR) this.#takeResult(init);
   }
 
   #buildImports(): WebAssembly.Imports {
-    const core: Record<string, (...a: any[]) => unknown> = {
+    const core: Record<string, Function> = {
       page_alloc: (n: number, a: number) => this.#pages.alloc(n, a),
       page_free: (addr: number, n: number) => this.#pages.free(addr, n),
       log: (level: number, msg: bigint) => {
@@ -208,6 +498,24 @@ export class Wloop {
       abort: (msg: bigint) => {
         this.#abortMessage = this.#borrowedString(msg);
       },
+      promise_settled: (p: bigint) => {
+        this.#settled.push(fromRaw(p));
+      },
+      cancel: (p: bigint) => {
+        const tv = fromRaw(p);
+        const op = this.#hostOps.get(tv);
+        if (!op) return;
+        this.#hostOps.delete(tv);
+        // The Guest is running, so user code (abort listeners) runs later.
+        queueMicrotask(() => op.cancel());
+      },
+      timer: (ms: number) => {
+        let handle: ReturnType<typeof setTimeout> | undefined;
+        const tv = this.#startHostOp({ cancel: () => clearTimeout(handle) });
+        handle = setTimeout(() => this.#complete(tv, undefined, false), Math.max(0, ms >>> 0));
+        return tv;
+      },
+      now: () => BigInt(Math.floor(performance.now())),
     };
 
     const imports: Record<string, Record<string, Function>> = { wloop: {} };
@@ -225,17 +533,15 @@ export class Wloop {
         missing.push(`${d.module}.${d.name}`);
         continue;
       }
-      (imports[d.module] ??= {})[d.name] = this.#wrapImport(impl);
+      (imports[d.module] ??= {})[d.name] = this.#wrapImport(d.module, d.name, impl);
     }
     if (missing.length) throw WloopError.notFound(`missing imports: ${missing.join(", ")}`);
     return imports;
   }
 
-  /** Wraps a user Host function in the TV ABI. This function never throws (throwing would corrupt the Guest). */
-  #wrapImport(impl: HostFunction): (...raw: bigint[]) => bigint {
+  /** Wraps a user Host function in the TV ABI. This function never throws unless the Guest trapped. */
+  #wrapImport(module: string, name: string, impl: HostFunction): (...raw: bigint[]) => bigint {
     return (...raw: bigint[]) => {
-      const prev = this.#inImport;
-      this.#inImport = true;
       try {
         let args: unknown[];
         try {
@@ -243,15 +549,29 @@ export class Wloop {
         } catch (e) {
           return encodeHostError(this.#mem, e);
         }
+        let controller: AbortController | undefined;
+        const ctx: HostCallContext = {
+          module,
+          name,
+          get signal() {
+            return (controller ??= new AbortController()).signal;
+          },
+        };
         let result: unknown;
         try {
-          result = impl(...args);
+          result = impl(...args, ctx);
         } catch (e) {
           return encodeHostError(this.#mem, e);
         }
-        if (result !== null && typeof (result as PromiseLike<unknown>)?.then === "function") {
-          (result as Promise<unknown>).then?.(undefined, () => {}); // prevent unhandled rejection
-          return encodeHostError(this.#mem, new WloopError(Category.HOST, 0, "async host functions require wloop ABI phase 2"));
+        if (isThenable(result)) {
+          const tv = this.#startHostOp({
+            cancel: () => controller?.abort(new WloopError(Category.CANCELLED, 0, `${module}.${name} cancelled by guest`)),
+          });
+          result.then(
+            (v) => this.#complete(tv, v, false),
+            (e) => this.#complete(tv, e, true),
+          );
+          return tv;
         }
         try {
           return encode(this.#mem, result);
@@ -261,7 +581,6 @@ export class Wloop {
       } catch {
         return errorInline(Category.HOST, 0);
       } finally {
-        this.#inImport = prev;
         // If a nested Guest call (allocation etc.) trapped, Guest execution must not continue: unwind with an exception.
         if (this.#poisoned) throw this.#poisoned;
       }
@@ -305,8 +624,10 @@ export class Wloop {
     else if (e instanceof PageError) msg = `guest violated the page protocol: ${e.message}`;
     else if (e instanceof WebAssembly.RuntimeError) msg = `guest trapped: ${e.message}`;
     else msg = `guest failed: ${e instanceof Error ? e.message : String(e)}`;
-    this.#poisoned = WloopError.trap(msg, e);
-    return this.#poisoned;
+    const err = WloopError.trap(msg, e);
+    this.#poisoned = err;
+    this.#failAll(err);
+    return err;
   }
 
   #checkUsable(): void {
@@ -324,10 +645,11 @@ export class Wloop {
     }
     return { bytes: this.#bytes, view: this.#view };
   }
+}
 
-  /** Raw instance (for advanced use and debugging). */
-  get instance(): WebAssembly.Instance {
-    return this.#instance;
-  }
-
+function cancelledError(signal: AbortSignal): WloopError {
+  const reason = signal.reason;
+  const msg = reason instanceof Error ? reason.message : reason !== undefined ? String(reason) : "cancelled";
+  const category = reason instanceof DOMException && reason.name === "TimeoutError" ? Category.TIMEOUT : Category.CANCELLED;
+  return new WloopError(category, 0, msg, { cause: reason });
 }

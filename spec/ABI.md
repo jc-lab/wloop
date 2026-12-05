@@ -1,6 +1,6 @@
 # wloop ABI v1 (normative spec)
 
-> Status: v1 finalized (2026-12-04)
+> Status: v1 (2026-12-04) — P1·P2 Node implementation complete
 > This document is the **normative** spec that Guest and Host implementations must follow. For design background, see [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 > "MUST", "MUST NOT", "SHOULD", and "MAY" are used as defined in RFC 2119.
 
@@ -199,7 +199,7 @@ Reference implementation overview:
 | `wloop_poll` | `(budget: i32) -> i32` | P2 | runs at most `budget` ready tasks. `0` = IDLE, `1` = YIELD |
 | `wloop_resolve` | `(promise: i64, result: i64)` | P2 | notifies completion of a Host promise (6.3) |
 | `wloop_resolve_batch` | `(ptr: i32, n: i32)` | P2 | batch notification of `[ {promise: u64, result: u64} × n ]` (16B elements, 8-aligned). The Host creates the array with `wloop_alloc` and the Guest frees it |
-| `wloop_cancel` | `(promise: i64)` | P2 | cancels a Guest promise |
+| `wloop_cancel` | `(promise: i64)` | P2 | cancels a Guest promise. If in progress, drops the task (propagating `cancel` to child Host operations); if already settled, frees the result. Either way the cell is released too, so `wloop_promise_release` is not called |
 | `wloop_promise_release` | `(promise: i64)` | P2 | releases a Guest promise whose result the Host has taken |
 | user functions | `(i64 × n) -> i64`, `0 ≤ n ≤ 16` | P1 | names must not start with `wloop_` (MUST NOT) |
 
@@ -243,6 +243,8 @@ struct PromiseCell {            // 16 bytes, 8-aligned
 2. If it is pending, a PromiseCell is allocated and `PROMISE_G(cell, gen)` is returned.
 3. On completion, the result is written to the cell and `wloop.promise_settled(promise)` is called.
 4. The Host must read the result TV (ownership transfer) and call `wloop_promise_release(promise)` (MUST).
+5. If the Host no longer wants the result (e.g. the caller cancelled), it calls `wloop_cancel(promise)`. Even after receiving the settle notification, if it has not taken the result, it cleans up with `wloop_cancel`.
+6. The Guest must ignore `wloop_cancel`/`wloop_promise_release` if the `PROMISE_G` generation (aux) differs from the cell or the cell has already been released (MUST).
 
 ### 6.3 Host async import
 
@@ -252,7 +254,15 @@ struct PromiseCell {            // 16 bytes, 8-aligned
 
 ### 6.4 Host loop
 
-The Host calls `wloop_poll` only in these cases: (1) after an export call returns PROMISE_G, (2) after `wloop_resolve`, (3) after a previous `wloop_poll` returned YIELD. Otherwise it must sleep using the Host language's waiting mechanism (MUST). If the loop is IDLE, no Host operations are pending, and an unsettled PROMISE_G remains, it is rejected with `DEADLOCK`.
+The Host calls `wloop_poll` only in these cases: (1) after an export call (even if the result is not PROMISE_G: the export may have spawned a background task), (2) after `wloop_resolve`/`wloop_cancel`, (3) after a previous `wloop_poll` returned YIELD. Otherwise it must sleep using the Host language's waiting mechanism (MUST, no busy loop). After YIELD, it is recommended to yield once to the Host event loop and then poll again (SHOULD).
+
+`promise_settled` calls made by the Guest during `wloop_poll` are only recorded; the results are taken after `wloop_poll` returns (R3).
+
+If the loop is IDLE, no Host operation is in progress, and an incomplete PROMISE_G exists, that call can never finish, so it is recommended to reject it with `DEADLOCK` (SHOULD). For designs where one export is woken only by another export call, the Host should allow this detection to be turned off (SHOULD).
+
+### 6.5 Cancelling Host functions
+
+When starting a PROMISE_H operation, the Host should also create a cancellation mechanism (Node: `AbortSignal`, Go: `context.Context`, Kotlin: `Job`) and abort the operation on the Guest's `wloop.cancel` or on instance poison (SHOULD).
 
 ---
 

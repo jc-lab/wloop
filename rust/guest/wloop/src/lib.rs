@@ -5,7 +5,8 @@
 //!
 //! - [`Tv`]: 64-bit Tagged Value (spec/ABI.md section 2)
 //! - [`alloc`]: pool allocator on top of the Host page manager. Registered automatically as `#[global_allocator]` on wasm32.
-//! - [`export`] / [`import`]: macros that export functions over the TV ABI or import Host functions
+//! - [`export`] / [`import`]: macros that export functions over the TV ABI or import Host functions (`async fn` supported)
+//! - [`rt`]: single-threaded async runtime (`spawn`, `sleep`, `timeout`, `join_all`)
 //!
 //! ```ignore
 //! #[wloop::export]
@@ -21,6 +22,7 @@ pub mod alloc;
 mod convert;
 mod error;
 pub mod log;
+pub mod rt;
 #[doc(hidden)]
 pub mod sys;
 pub mod tv;
@@ -46,5 +48,15 @@ pub mod __private {
             Ok(v) => v,
             Err(e) => panic!("wloop import {module}.{name} failed: {e}"),
         }
+    }
+
+    /// async import: the call is made immediately (with borrowed arguments), and the result is awaited as a future.
+    pub fn import_async<R: FromTv>(
+        raw: i64,
+        module: &'static str,
+        name: &'static str,
+    ) -> impl core::future::Future<Output = R> + 'static {
+        let call = crate::rt::HostCall::new(Tv::from_raw(raw));
+        async move { import_result::<R>(call.await.to_raw(), module, name) }
     }
 }

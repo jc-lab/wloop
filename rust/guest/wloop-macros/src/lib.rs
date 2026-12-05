@@ -4,7 +4,9 @@
 //! wloop procedural macros.
 //!
 //! - `#[wloop::export]` / `#[wloop::export(name = "...")]`: exports a function over the `(i64 × n) -> i64` TV ABI.
+//!   For an `async fn`, returns PROMISE_G while pending.
 //! - `#[wloop::import(module = "...")]`: turns function declarations in an `extern` block into Host import call functions.
+//!   If declared as `async fn`, the Host may return PROMISE_H, and the result is awaited as a future.
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
@@ -69,9 +71,7 @@ fn expand_export(args: Args, func: ItemFn) -> syn::Result<TokenStream2> {
         return Err(Error::new_spanned(m, "`module` is only valid for #[wloop::import]"));
     }
     let sig = &func.sig;
-    if let Some(a) = &sig.asyncness {
-        return Err(Error::new_spanned(a, "async exports are not supported yet (planned for wloop ABI phase 2)"));
-    }
+    let is_async = sig.asyncness.is_some();
     if !sig.generics.params.is_empty() {
         return Err(Error::new_spanned(&sig.generics, "exported functions cannot be generic"));
     }
@@ -115,6 +115,16 @@ fn expand_export(args: Args, func: ItemFn) -> syn::Result<TokenStream2> {
     }
 
     let wrapper = format_ident!("__wloop_export_{}", ident);
+    let body = if is_async {
+        // spec 6.2: poll once immediately, and return PROMISE_G if not finished.
+        quote! {
+            ::wloop::rt::spawn_export(async move {
+                ::wloop::IntoTv::into_tv(#ident(#(#call_args),*).await)
+            })
+        }
+    } else {
+        quote! { ::wloop::IntoTv::into_tv(#ident(#(#call_args),*)).to_raw() }
+    };
     Ok(quote! {
         #func
 
@@ -125,7 +135,7 @@ fn expand_export(args: Args, func: ItemFn) -> syn::Result<TokenStream2> {
             // decode all arguments first: so the remaining OWNED arguments are freed even if one fails.
             #(#decode)*
             #(#unwrap)*
-            ::wloop::IntoTv::into_tv(#ident(#(#call_args),*)).to_raw()
+            #body
         }
     })
 }
@@ -161,6 +171,7 @@ fn expand_import(args: Args, block: ItemForeignMod) -> syn::Result<TokenStream2>
         if sig.inputs.len() > MAX_ARGS {
             return Err(Error::new_spanned(&sig.inputs, format!("at most {MAX_ARGS} arguments are allowed")));
         }
+        let is_async = sig.asyncness.is_some();
         if sig.variadic.is_some() || !sig.generics.params.is_empty() {
             return Err(Error::new_spanned(sig, "imported functions cannot be variadic or generic"));
         }
@@ -215,13 +226,27 @@ fn expand_import(args: Args, block: ItemForeignMod) -> syn::Result<TokenStream2>
                 }
             }
 
-            #(#attrs)*
-            #vis fn #ident(#(#params),*) -> #ret {
-                #(#borrows)*
-                let __wloop_ret = unsafe { #raw_mod::call(#(#raws),*) };
-                ::wloop::__private::import_result::<#ret>(__wloop_ret, #module_str, #import_name)
-            }
         });
+        if is_async {
+            // make the call now (borrowed arguments are only valid in here), and await the result as a 'static future.
+            out.extend(quote! {
+                #(#attrs)*
+                #vis fn #ident(#(#params),*) -> impl ::core::future::Future<Output = #ret> + 'static + use<> {
+                    #(#borrows)*
+                    let __wloop_ret = unsafe { #raw_mod::call(#(#raws),*) };
+                    ::wloop::__private::import_async::<#ret>(__wloop_ret, #module_str, #import_name)
+                }
+            });
+        } else {
+            out.extend(quote! {
+                #(#attrs)*
+                #vis fn #ident(#(#params),*) -> #ret {
+                    #(#borrows)*
+                    let __wloop_ret = unsafe { #raw_mod::call(#(#raws),*) };
+                    ::wloop::__private::import_result::<#ret>(__wloop_ret, #module_str, #import_name)
+                }
+            });
+        }
     }
     Ok(out)
 }

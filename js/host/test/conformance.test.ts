@@ -7,12 +7,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { before, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 import { Category, Codec, Kind, PAGE, T, Wloop, WloopError, WloopStruct, type LogLevel } from "../src/index.ts";
-
-const WASM = fileURLToPath(
-  new URL("../../../target/wasm32-unknown-unknown/release/wloop_conformance.wasm", import.meta.url),
-);
+import { CONFORMANCE_WASM as WASM, appImports } from "./fixtures.ts";
 
 let module: WebAssembly.Module;
 const logs: Array<[LogLevel, string]> = [];
@@ -21,16 +17,7 @@ function load(maxPages?: number): Wloop {
   return Wloop.instantiateSync(module, {
     maxPages,
     log: (level, msg) => logs.push([level, msg]),
-    imports: {
-      app: {
-        greet: (name: string) => `hello, ${name}`,
-        add: (a: number, b: number) => a + b,
-        fail: (msg: string) => {
-          throw new Error(msg);
-        },
-        echo: (v: unknown) => v,
-      },
-    },
+    imports: appImports(),
   });
 }
 
@@ -71,9 +58,7 @@ describe("instantiation", () => {
   });
 
   it("async instantiate works too", async () => {
-    const w = await Wloop.instantiate(readFileSync(WASM), {
-      imports: { app: { greet: () => "", add: () => 0, fail: () => 0, echo: (v: unknown) => v } },
-    });
+    const w = await Wloop.instantiate(readFileSync(WASM), { imports: appImports() });
     assert.equal(w.call("add", 2, 3), 5);
   });
 });
@@ -271,21 +256,16 @@ describe("host imports", () => {
   it("re-entrant calls from a host function are rejected", () => {
     let inner: unknown;
     const x = Wloop.instantiateSync(module, {
-      imports: {
-        app: {
-          greet: () => {
-            try {
-              x.call("add", 1, 2);
-            } catch (e) {
-              inner = e;
-            }
-            return "ok";
-          },
-          add: () => 0,
-          fail: () => 0,
-          echo: (v: unknown) => v,
+      imports: appImports(undefined, {
+        greet: () => {
+          try {
+            x.call("add", 1, 2);
+          } catch (e) {
+            inner = e;
+          }
+          return "ok";
         },
-      },
+      }),
     });
     assert.equal(x.call("greet_via_host", "a"), "ok");
     assert.ok(inner instanceof WloopError && /re-entrant/.test(inner.message));
