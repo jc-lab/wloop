@@ -13,9 +13,10 @@ The Guest targets Rust (wasm32); the Host targets Node / Go / Kotlin.
 | ABI v1 spec (TV encoding, memory, ownership, reentrancy rules, async) | Finalized |
 | Rust guest crate `wloop` (TV codec, pool allocator, `#[export]`/`#[import]` macros, async runtime) | Done |
 | Node host `@wloop/host` (page manager, sync/async export calls, sync/async Host imports, cancellation) | Done |
-| Go host [`go/host`](go/host) (wazero, one loop goroutine per instance, `context` cancellation, `wloop_http`) | Done |
+| Go host [`go/host`](go/host) (wazero, one loop goroutine per instance, `context` cancellation) | Done |
+| `wloop_http` Host module, separate from the core: [`@wloop/host-http`](js/http), Go [`wloophttp`](go/host/wloophttp), `kr.jclab:wloop-host-http` ([`kotlin/http`](kotlin/http)) | Done |
 | HTTP example (`wloop-http` + Node / Go / Kotlin implementations): concurrent HTTP requests inside wasm | Done → [`examples/http-fetch`](examples/http-fetch) |
-| Kotlin host [`kotlin`](kotlin) (Chicory + bytecode compiler, coroutines, `wloop_http`) | Done |
+| Kotlin host [`kotlin`](kotlin) (Chicory + bytecode compiler, coroutines) | Done |
 
 ## Usage
 
@@ -118,7 +119,11 @@ cargo build --release --target wasm32-unknown-unknown -p wloop-conformance -p ht
 ```
 
 ```bash
-cd js/host && npm install && npm run typecheck && npm test
+cd js/host && npm install && npm run typecheck && npm run build && npm test
+```
+
+```bash
+cd js/http && npm install && npm run typecheck && npm test   # needs js/host built first
 ```
 
 ```bash
@@ -136,8 +141,8 @@ Pushing a `vX.Y.Z` tag runs CI and then publishes that version (`.github/workflo
 
 | Package | Registry |
 |---|---|
-| `@wloop/host` | npm (trusted publishing; versions with a `-` suffix go to the `next` dist-tag) |
-| `kr.jclab:wloop-host` | Maven Central |
+| `@wloop/host`, `@wloop/host-http` | npm (trusted publishing; versions with a `-` suffix go to the `next` dist-tag) |
+| `kr.jclab:wloop-host`, `kr.jclab:wloop-host-http` | Maven Central |
 
 ```bash
 git tag v0.1.0 && git push origin v0.1.0

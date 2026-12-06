@@ -4,10 +4,11 @@
 // wloop example: fetches the <title> of multiple pages concurrently inside wasm (Rust).
 //
 //   cargo build --release --target wasm32-unknown-unknown -p http-fetch-guest
-//   node examples/http-fetch/node/main.ts https://example.com https://www.rust-lang.org
+//   cd examples/http-fetch/node && npm install && node main.ts https://example.com https://www.rust-lang.org
 
 import { readFileSync } from "node:fs";
-import { Wloop, WloopError, httpImports } from "../../../js/host/src/index.ts";
+import { Wloop, WloopError } from "@wloop/host";
+import { httpImports } from "@wloop/host-http";
 
 const wasm = readFileSync(new URL("../../../target/wasm32-unknown-unknown/release/http_fetch_guest.wasm", import.meta.url));
 

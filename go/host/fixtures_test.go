@@ -4,7 +4,7 @@
 package wloop_test
 
 // Shared test helpers: conformance guest paths and the `app` module imports (see rust/conformance/src/lib.rs).
-// Build first: cargo build --release --target wasm32-unknown-unknown -p wloop-conformance -p http-fetch-guest
+// Build first: cargo build --release --target wasm32-unknown-unknown -p wloop-conformance
 
 import (
 	"context"
@@ -37,7 +37,7 @@ func readWasm(t testing.TB, name string) []byte {
 	}
 	b, err := os.ReadFile(wasmPath(name))
 	if err != nil {
-		t.Fatalf("%v (build the guests first: cargo build --release --target wasm32-unknown-unknown -p wloop-conformance -p http-fetch-guest)", err)
+		t.Fatalf("%v (build the guests first: cargo build --release --target wasm32-unknown-unknown -p wloop-conformance)", err)
 	}
 	wasmCache[name] = b
 	return b
@@ -102,31 +102,20 @@ func appImports(p *probe) wloop.Imports {
 }
 
 type loadOpts struct {
-	maxPages       uint32
-	pollBudget     uint32
-	noDeadlock     bool
-	overrides      map[string]wloop.HostFunc
-	extraImports   wloop.Imports
-	wasm           string
-	skipAppImports bool
+	maxPages   uint32
+	pollBudget uint32
+	noDeadlock bool
+	overrides  map[string]wloop.HostFunc
 }
 
 func load(t testing.TB, o loadOpts) (*wloop.Instance, *probe) {
 	t.Helper()
 	p := &probe{}
-	imports := wloop.Imports{}
-	if !o.skipAppImports {
-		imports = appImports(p)
-		for k, f := range o.overrides {
-			imports["app"][k] = f
-		}
+	imports := appImports(p)
+	for k, f := range o.overrides {
+		imports["app"][k] = f
 	}
-	imports = imports.Merge(o.extraImports)
-	name := o.wasm
-	if name == "" {
-		name = "wloop_conformance.wasm"
-	}
-	inst, err := wloop.New(context.Background(), readWasm(t, name), wloop.Config{
+	inst, err := wloop.New(context.Background(), readWasm(t, "wloop_conformance.wasm"), wloop.Config{
 		Imports:                  imports,
 		MaxPages:                 o.maxPages,
 		PollBudget:               o.pollBudget,

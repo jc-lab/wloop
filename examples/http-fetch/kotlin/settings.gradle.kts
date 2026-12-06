@@ -3,5 +3,5 @@
 
 rootProject.name = "http-fetch-kotlin"
 
-// Includes the kotlin/ build as source (substituted for kr.jclab:wloop-host).
+// Includes the kotlin/ build as source (substituted for kr.jclab:wloop-host and kr.jclab:wloop-host-http).
 includeBuild("../../../kotlin")

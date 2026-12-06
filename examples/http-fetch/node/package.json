@@ -1,0 +1,12 @@
+{
+  "name": "http-fetch-node-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node main.ts"
+  },
+  "dependencies": {
+    "@wloop/host": "file:../../../js/host",
+    "@wloop/host-http": "file:../../../js/http"
+  }
+}

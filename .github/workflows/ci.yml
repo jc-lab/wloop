@@ -57,11 +57,16 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-          cache-dependency-path: js/host/package-lock.json
+          cache-dependency-path: |
+            js/host/package-lock.json
+            js/http/package-lock.json
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
+      - name: '@wloop/host-http (links ../host, built above)'
+        working-directory: js/http
+        run: npm ci && npm run typecheck && npm run build && npm test
 
   go:
     name: Go host
@@ -86,7 +91,7 @@ jobs:
         working-directory: go/host
         run: go test -race ./...
       - name: Build example
-        run: go build ./examples/http-fetch/go/...
+        run: go build -o /dev/null ./examples/http-fetch/go
 
   kotlin:
     name: Kotlin host

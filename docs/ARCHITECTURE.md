@@ -491,7 +491,7 @@ val title: String = wl.callAs("fetch_title", "https://example.com") // suspend; 
 
 ## 12. Example: HTTP fetch
 
-Implementation: `rust/guest/wloop-http` (Guest client), `js/host/src/http.ts` (Node implementation), `examples/http-fetch/`.
+Implementation: `rust/guest/wloop-http` (Guest client); Host modules kept out of the core runtimes: `js/http` (`@wloop/host-http`), `go/host/wloophttp`, `kotlin/http` (`wloop-host-http`); `examples/http-fetch/`.
 
 ### Guest
 
@@ -542,10 +542,12 @@ wloop/
 │   │   └── wloop-http/         # async HTTP client (Host module wloop_http)
 │   └── conformance/            # test guest on which every host must produce the same results
 ├── js/
-│   └── host/                   # TypeScript, npm package @wloop/host
-├── go/host/                    # Go module (wazero)
+│   ├── host/                   # TypeScript, npm package @wloop/host
+│   └── http/                   # npm package @wloop/host-http (wloop_http Host module)
+├── go/host/                    # Go module (wazero); wloophttp/ = wloop_http Host module
 ├── kotlin/                     # Gradle (Chicory 1.7, bytecode compiler)
-│   └── host/                   # wloop-host (core runtime)
+│   ├── host/                   # wloop-host (core runtime)
+│   └── http/                   # wloop-host-http (wloop_http Host module)
 ├── examples/http-fetch/        # concurrent HTTP requests inside wasm (guest + node + go + kotlin)
 └── docs/
     └── ARCHITECTURE.md

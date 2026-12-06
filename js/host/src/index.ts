@@ -6,4 +6,3 @@ export { WloopError } from "./errors.ts";
 export { T, Typed, WloopStruct, decode, encode, type GuestMemory } from "./codec.ts";
 export { PageManager, PageError, type GrowableMemory, type PageStats } from "./page-manager.ts";
 export { ABI_VERSION, Category, Codec, Flag, Kind, PAGE, categoryName, kindName, makeTv, splitTv } from "./tv.ts";
-export { httpImports, HttpErrorCode, type HttpOptions } from "./http.ts";

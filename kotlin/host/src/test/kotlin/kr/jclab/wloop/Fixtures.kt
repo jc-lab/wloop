@@ -2,7 +2,7 @@
 // Copyright (c) 2026 JC-Lab
 
 // Shared test helpers: conformance guest paths and the `app` module import (see rust/conformance/src/lib.rs).
-// Build first: cargo build --release --target wasm32-unknown-unknown -p wloop-conformance -p http-fetch-guest
+// Build first: cargo build --release --target wasm32-unknown-unknown -p wloop-conformance
 package kr.jclab.wloop
 
 import kotlinx.coroutines.CancellationException
@@ -22,7 +22,7 @@ object Wasm {
     fun bytes(name: String): ByteArray {
         val f = File("../../target/wasm32-unknown-unknown/release/$name")
         if (!f.exists()) {
-            fail("${f.absolutePath} not found (build the guests first: cargo build --release --target wasm32-unknown-unknown -p wloop-conformance -p http-fetch-guest)")
+            fail("${f.absolutePath} not found (build the guests first: cargo build --release --target wasm32-unknown-unknown -p wloop-conformance)")
         }
         return f.readBytes()
     }

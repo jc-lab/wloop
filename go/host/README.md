@@ -3,7 +3,10 @@
 A Go package that runs wloop guests on [wazero](https://wazero.io) (pure Go, no cgo). The normative spec is [`spec/ABI.md`](../../spec/ABI.md).
 
 ```go
-import wloop "github.com/jc-lab/wloop/go/host"
+import (
+	wloop "github.com/jc-lab/wloop/go/host"
+	"github.com/jc-lab/wloop/go/host/wloophttp" // optional: the wloop_http module
+)
 
 inst, err := wloop.New(ctx, wasmBytes, wloop.Config{
 	MaxPages: 1024, // up to 64 MiB
@@ -17,7 +20,7 @@ inst, err := wloop.New(ctx, wasmBytes, wloop.Config{
 				return 0, ctx.Err()
 			}
 		}),
-	}}.Merge(wloop.HTTPImports(wloop.HTTPOptions{Allow: []string{"*.example.com"}})),
+	}}.Merge(wloophttp.Imports(wloophttp.Options{Allow: []string{"*.example.com"}})),
 })
 defer inst.Close(ctx)
 

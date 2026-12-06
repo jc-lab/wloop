@@ -4,12 +4,12 @@
 // wloop example: fetches the <title> of multiple pages concurrently inside wasm (Rust) (Kotlin host).
 //
 //   cargo build --release --target wasm32-unknown-unknown -p http-fetch-guest
-//   cd examples/http-fetch/kotlin && gradle run --args="https://example.com https://kotlinlang.org"
+//   cd examples/http-fetch/kotlin && ../../../kotlin/gradlew run --args="https://example.com https://kotlinlang.org"
 
 import kr.jclab.wloop.LogLevel
 import kr.jclab.wloop.Wloop
 import kr.jclab.wloop.WloopException
-import kr.jclab.wloop.httpImports
+import kr.jclab.wloop.http.httpImports
 import kotlinx.coroutines.runBlocking
 import java.io.File
 

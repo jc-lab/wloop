@@ -1,8 +1,8 @@
 name: Release
 
 # Pushing a tag like v1.2.3 (or v1.2.3-rc.1) runs the full CI, then publishes
-#   - npm:           @wloop/host@1.2.3          (trusted publishing via OIDC, no token)
-#   - Maven Central: kr.jclab:wloop-host:1.2.3
+#   - npm:           @wloop/host@1.2.3, @wloop/host-http@1.2.3        (trusted publishing via OIDC, no token)
+#   - Maven Central: kr.jclab:wloop-host:1.2.3, kr.jclab:wloop-host-http:1.2.3
 # Pre-release versions (containing "-") go to the npm "next" dist-tag.
 
 on:
@@ -49,9 +49,9 @@ jobs:
     permissions:
       contents: read
       id-token: write # npm trusted publishing (OIDC) + provenance
-    defaults:
-      run:
-        working-directory: js/host
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      DIST_TAG: ${{ needs.version.outputs.prerelease == 'true' && 'next' || 'latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -60,17 +60,24 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: Update npm (trusted publishing needs npm >= 11.5.1)
         run: npm install -g npm@latest
-      - run: npm ci
-      - name: Set version
-        run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version
-      - run: npm run build
-      - name: Publish
+      - name: Set versions
         run: |
-          if [[ "${{ needs.version.outputs.prerelease }}" == "true" ]]; then
-            npm publish --tag next
-          else
-            npm publish
-          fi
+          (cd js/host && npm version "$VERSION" --no-git-tag-version)
+          cd js/http
+          npm version "$VERSION" --no-git-tag-version
+          npm pkg set "peerDependencies.@wloop/host=^$VERSION"
+      - name: Build @wloop/host
+        working-directory: js/host
+        run: npm ci && npm run build
+      - name: Build @wloop/host-http
+        working-directory: js/http
+        run: npm ci && npm run build
+      - name: Publish @wloop/host
+        working-directory: js/host
+        run: npm publish --tag "$DIST_TAG"
+      - name: Publish @wloop/host-http
+        working-directory: js/http
+        run: npm publish --tag "$DIST_TAG"
 
   maven:
     name: Publish to Maven Central

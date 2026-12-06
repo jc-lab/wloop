@@ -4,6 +4,7 @@ A Kotlin/JVM library that runs wloop guests on [Chicory](https://chicory.dev) (p
 
 ```kotlin
 import kr.jclab.wloop.*
+import kr.jclab.wloop.http.httpImports // optional: kr.jclab:wloop-host-http
 
 val wl = Wloop.create(wasmBytes) {
     maxPages = 1024 // up to 64 MiB

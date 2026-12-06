@@ -1,0 +1,45 @@
+{
+  "name": "@wloop/host-http",
+  "version": "0.1.0",
+  "description": "wloop_http Host module (async HTTP for wasm guests) for @wloop/host",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "peerDependencies": {
+    "@wloop/host": "^0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@wloop/host": "file:../host",
+    "typescript": "^6.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jc-lab/wloop.git",
+    "directory": "js/http"
+  },
+  "homepage": "https://github.com/jc-lab/wloop/tree/main/js/http",
+  "bugs": {
+    "url": "https://github.com/jc-lab/wloop/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

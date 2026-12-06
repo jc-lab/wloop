@@ -18,7 +18,8 @@ cargo build --release --target wasm32-unknown-unknown -p http-fetch-guest
 ```
 
 ```bash
-node examples/http-fetch/node/main.ts https://example.com https://www.rust-lang.org
+(cd js/host && npm install && npm run build) && (cd js/http && npm install && npm run build)
+cd examples/http-fetch/node && npm install && node main.ts https://example.com https://www.rust-lang.org
 ```
 
 ```bash
@@ -26,7 +27,7 @@ go run ./examples/http-fetch/go https://example.com https://www.rust-lang.org
 ```
 
 ```bash
-cd examples/http-fetch/kotlin && gradle run --args="https://example.com https://kotlinlang.org"
+cd examples/http-fetch/kotlin && ../../../kotlin/gradlew run --args="https://example.com https://kotlinlang.org"
 ```
 
 ## Guest export
@@ -38,4 +39,4 @@ cd examples/http-fetch/kotlin && gradle run --args="https://example.com https://
 | `fetch_title_within(url, limit_ms)` | time limit; the request is cancelled if it is exceeded |
 | `post_echo(url, body)` | POST request, then `"<status> <body>"` |
 
-Tests: `js/host/test/http.test.ts`, `go/host/http_test.go`, `kotlin/host/src/test/kotlin/kr/jclab/wloop/HttpTest.kt` (using a local HTTP server).
+Tests: `js/http/test/http.test.ts`, `go/host/wloophttp/http_test.go`, `kotlin/http/src/test/kotlin/kr/jclab/wloop/http/HttpTest.kt` (using a local HTTP server).

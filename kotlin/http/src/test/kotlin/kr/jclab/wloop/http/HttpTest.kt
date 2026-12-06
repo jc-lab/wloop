@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 JC-Lab
 
-// Runs examples/http-fetch/guest against a local HTTP server (same content as js/host/test/http.test.ts).
-package kr.jclab.wloop
+// Runs examples/http-fetch/guest against a local HTTP server (same content as js/http/test/http.test.ts).
+package kr.jclab.wloop.http
+
+import kr.jclab.wloop.Category
+import kr.jclab.wloop.Pending
+import kr.jclab.wloop.Wloop
+import kr.jclab.wloop.WloopConfig
+import kr.jclab.wloop.WloopModule
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer

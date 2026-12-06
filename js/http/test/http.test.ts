@@ -10,7 +10,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Category, HttpErrorCode, Wloop, WloopError, httpImports, type HttpOptions } from "../src/index.ts";
+import { Category, Wloop, WloopError } from "@wloop/host";
+import { HttpErrorCode, httpImports, type HttpOptions } from "../src/index.ts";
 
 const WASM = fileURLToPath(
   new URL("../../../target/wasm32-unknown-unknown/release/http_fetch_guest.wasm", import.meta.url),

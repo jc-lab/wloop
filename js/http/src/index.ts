@@ -2,10 +2,9 @@
 // Copyright (c) 2026 JC-Lab
 
 // Node implementation of the Host module `wloop_http` (see rust/guest/wloop-http).
+// Kept out of @wloop/host so that the core runtime has no HTTP dependency.
 
-import { WloopError } from "./errors.ts";
-import type { HostCallContext, HostFunction } from "./instance.ts";
-import { Category } from "./tv.ts";
+import { Category, WloopError, type HostCallContext, type HostFunction } from "@wloop/host";
 
 /** `HOST` category error codes (same as wloop_http::code). */
 export const HttpErrorCode = {

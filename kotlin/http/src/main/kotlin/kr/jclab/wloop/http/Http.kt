@@ -2,7 +2,13 @@
 // Copyright (c) 2026 JC-Lab
 
 // Kotlin implementation of the Host module `wloop_http` (spec/ABI.md appendix C; see rust/guest/wloop-http).
-package kr.jclab.wloop
+// A separate artifact (wloop-host-http) so that the core runtime has no HTTP dependency.
+package kr.jclab.wloop.http
+
+import kr.jclab.wloop.Category
+import kr.jclab.wloop.Imports
+import kr.jclab.wloop.WloopException
+import kr.jclab.wloop.imports
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException

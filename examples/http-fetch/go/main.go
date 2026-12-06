@@ -17,6 +17,7 @@ import (
 	"time"
 
 	wloop "github.com/jc-lab/wloop/go/host"
+	"github.com/jc-lab/wloop/go/host/wloophttp"
 )
 
 func main() {
@@ -27,7 +28,7 @@ func main() {
 	}
 	ctx := context.Background()
 	inst, err := wloop.New(ctx, wasm, wloop.Config{
-		Imports: wloop.HTTPImports(wloop.HTTPOptions{DefaultTimeout: 10 * time.Second}),
+		Imports: wloophttp.Imports(wloophttp.Options{DefaultTimeout: 10 * time.Second}),
 		Log: func(level wloop.LogLevel, msg string) {
 			if level >= 2 {
 				log.Printf("[guest] %s", msg)
