@@ -142,3 +142,27 @@ Pushing a `vX.Y.Z` tag runs CI and then publishes that version (`.github/workflo
 ```bash
 git tag v0.1.0 && git push origin v0.1.0
 ```
+
+## License
+
+Apache-2.0 (see [`LICENSE`](LICENSE)). Every source file starts with an SPDX header:
+
+```
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 JC-Lab
+```
+
+Headers are managed by [Apache SkyWalking Eyes](https://github.com/apache/skywalking-eyes) (`license-eye`) with the policy in
+[`.licenserc.yaml`](.licenserc.yaml). CI fails if a header is missing or wrong. To have headers inserted automatically on
+commit, enable the hook once per clone (it runs `license-eye` through `go run`, so Go is required):
+
+```bash
+git config core.hooksPath .githooks
+```
+
+Check or fix every file by hand:
+
+```bash
+go run github.com/apache/skywalking-eyes/cmd/license-eye@v0.9.0 header check
+go run github.com/apache/skywalking-eyes/cmd/license-eye@v0.9.0 header fix
+```

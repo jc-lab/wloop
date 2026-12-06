@@ -10,6 +10,13 @@ permissions:
   contents: read
 
 jobs:
+  license:
+    name: License headers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: apache/skywalking-eyes/header@v0.9.0 # checks against .licenserc.yaml
+
   rust:
     name: Rust guest
     runs-on: ubuntu-latest

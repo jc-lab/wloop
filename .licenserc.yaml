@@ -1,0 +1,52 @@
+# License header policy, enforced by Apache SkyWalking Eyes (license-eye).
+#   check: go run github.com/apache/skywalking-eyes/cmd/license-eye@v0.9.0 header check
+#   fix:   go run github.com/apache/skywalking-eyes/cmd/license-eye@v0.9.0 header fix
+header:
+  license:
+    spdx-id: Apache-2.0
+    copyright-owner: JC-Lab
+    copyright-year: '2026'
+    content: |
+      SPDX-License-Identifier: Apache-2.0
+      Copyright (c) [year] JC-Lab
+    # Accept any year (or year range) on existing files.
+    pattern: |
+      SPDX-License-Identifier: Apache-2\.0
+      Copyright \(c\) \d{4}(-\d{4})? JC-Lab
+
+  paths:
+    - '**/*.rs'
+    - '**/*.go'
+    - '**/*.ts'
+    - '**/*.js'
+    - '**/*.kt'
+    - '**/*.kts'
+    - '**/*.java'
+    - '**/*.py'
+    - '**/*.sh'
+    - '.githooks/*'
+
+  paths-ignore:
+    - '**/node_modules/**'
+    - '**/dist/**'
+    - '**/build/**'
+    - 'target/**'
+    - '**/gradlew'
+    - '**/gradlew.bat'
+
+  comment: never
+
+  # Use `//` line comments everywhere (the defaults for TypeScript/Kotlin are /* */ blocks).
+  language:
+    TypeScript:
+      extensions: ['.ts']
+      comment_style_id: DoubleSlash
+    JavaScript:
+      extensions: ['.js', '.mjs', '.cjs']
+      comment_style_id: DoubleSlash
+    Kotlin:
+      extensions: ['.kt', '.kts']
+      comment_style_id: DoubleSlash
+    Java:
+      extensions: ['.java']
+      comment_style_id: DoubleSlash
