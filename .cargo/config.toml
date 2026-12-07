@@ -1,0 +1,4 @@
+# getrandom has no default entropy source on wasm32-unknown-unknown. Select its custom backend, which the conformance
+# guest provides through wloop-std's register_getrandom! (the Host module wloop_std). See rust/guest/wloop-std.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", 'getrandom_backend="custom"']

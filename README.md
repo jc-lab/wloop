@@ -16,6 +16,7 @@ The Guest targets Rust (wasm32); the Host targets Node / Go / Kotlin.
 | Go host [`go/host`](go/host) (wazero, one loop goroutine per instance, `context` cancellation) | Done |
 | `wloop_http` Host module, separate from the core: [`@wloop/host-http`](js/http), Go [`wloophttp`](go/host/wloophttp), `kr.jclab:wloop-host-http` ([`kotlin/http`](kotlin/http)) | Done |
 | HTTP example (`wloop-http` + Node / Go / Kotlin implementations): concurrent HTTP requests inside wasm | Done → [`examples/http-fetch`](examples/http-fetch) |
+| Optional `wloop_std` Host module (secure random bytes, wall clock, getrandom backend): [`wloop-std`](rust/guest/wloop-std) + `stdImports()` / `wloop.StdImports()` in each host | Done |
 | Kotlin host [`kotlin`](kotlin) (Chicory + bytecode compiler, coroutines) | Done |
 
 ## Usage

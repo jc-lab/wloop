@@ -17,6 +17,8 @@
 //! | `app.fail_async(msg: STRING) -> PROMISE_H(ERROR)` | fails asynchronously |
 //! | `app.slow(ms: U32) -> PROMISE_H(U32)` | completes with `ms` after `ms`. Counts cancellations if cancelled |
 //! | `app.never() -> PROMISE_H` | never completes |
+//!
+//! It also imports the optional Host module `wloop_std` (spec Appendix D), so the Host must provide that as well.
 
 use wloop::{Error, Struct, Tv};
 
@@ -454,4 +456,34 @@ async fn async_echo_bytes(ms: u32, data: Vec<u8>) -> Vec<u8> {
 fn rt_stats() -> Vec<u32> {
     let (a, b, c, d) = rt::stats();
     vec![a as u32, b as u32, c as u32, d as u32]
+}
+
+// ---------------------------------------------------------------------------
+// wloop_std (optional Host module, spec Appendix D)
+// ---------------------------------------------------------------------------
+
+wloop_std::register_getrandom!();
+
+#[wloop::export]
+fn std_random_bytes(len: u32) -> Result<Vec<u8>, Error> {
+    wloop_std::random_bytes(len as usize)
+}
+
+/// Goes through getrandom's custom backend, i.e. register_getrandom!.
+#[wloop::export]
+fn std_getrandom(len: u32) -> Result<Vec<u8>, Error> {
+    let mut buf = vec![0; len as usize];
+    getrandom::fill(&mut buf).map_err(|e| Error::guest(1, format!("getrandom: {e}")))?;
+    Ok(buf)
+}
+
+#[wloop::export]
+fn std_unix_time_ms() -> i64 {
+    wloop_std::unix_time_ms()
+}
+
+/// Seconds since the Unix epoch via `SystemTime` (which would panic on wasm32-unknown-unknown without wloop_std).
+#[wloop::export]
+fn std_system_time_secs() -> u64 {
+    wloop_std::system_time().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }

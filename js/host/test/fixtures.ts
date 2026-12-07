@@ -5,7 +5,7 @@
 
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { Category, Codec, WloopError, WloopStruct, type HostCallContext, type HostFunction } from "../src/index.ts";
+import { Category, Codec, WloopError, WloopStruct, stdImports, type HostCallContext, type HostFunction } from "../src/index.ts";
 
 export const CONFORMANCE_WASM = fileURLToPath(
   new URL("../../../target/wasm32-unknown-unknown/release/wloop_conformance.wasm", import.meta.url),
@@ -16,9 +16,10 @@ export interface Probe {
   slowAborted: number;
 }
 
-/** The `app` import required by the conformance guest. Parts can be replaced via `overrides`. */
+/** The `app` (and optional `wloop_std`) imports required by the conformance guest. Parts of `app` can be replaced via `overrides`. */
 export function appImports(probe: Probe = { slowCalls: 0, slowAborted: 0 }, overrides: Record<string, HostFunction> = {}) {
   return {
+    ...stdImports(),
     app: {
       greet: (name: string) => `hello, ${name}`,
       add: (a: number, b: number) => a + b,

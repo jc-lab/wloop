@@ -11,3 +11,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 wloop.workspace = true
+wloop-std.workspace = true
+# Exercises wloop_std::register_getrandom! (the custom backend is selected in .cargo/config.toml).
+getrandom = "0.3"

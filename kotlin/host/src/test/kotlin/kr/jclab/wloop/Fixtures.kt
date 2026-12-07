@@ -40,8 +40,8 @@ class Probe {
     fun takeLogs(): List<Pair<LogLevel, String>> = logs.toList().also { logs.clear() }
 }
 
-/** The `app` module required by the conformance guest. */
-fun appImports(p: Probe, overrides: ModuleImports.() -> Unit = {}) = imports {
+/** The `app` module (and the optional `wloop_std` module) required by the conformance guest. */
+fun appImports(p: Probe, overrides: ModuleImports.() -> Unit = {}) = stdImports() + imports {
     module("app") {
         function("greet") { name: String -> "hello, $name" }
         function("add") { a: Int, b: Int -> a + b }

@@ -69,9 +69,9 @@ func (p *probe) takeLogs() []logLine {
 	return out
 }
 
-// appImports is the `app` module required by the conformance guest.
+// appImports is the `app` module (and the optional wloop_std module) required by the conformance guest.
 func appImports(p *probe) wloop.Imports {
-	return wloop.Imports{"app": {
+	return wloop.StdImports().Merge(wloop.Imports{"app": {
 		"greet": wloop.Func(func(name string) string { return "hello, " + name }),
 		"add":   wloop.Func(func(a, b int32) int32 { return a + b }),
 		"fail":  wloop.Func(func(msg string) (string, error) { return "", errors.New(msg) }),
@@ -101,7 +101,7 @@ func appImports(p *probe) wloop.Imports {
 			<-ctx.Done()
 			return ctx.Err()
 		}),
-	}}
+	}})
 }
 
 type loadOpts struct {

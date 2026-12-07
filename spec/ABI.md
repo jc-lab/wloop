@@ -372,3 +372,20 @@ follows redirects itself rather than leaving them to its HTTP client, so that ev
   idempotent. A Host reports code 5 only for failures it can positively attribute to connection setup and reports
   anything ambiguous (for example a reset on a reused connection) as code 3. A timeout is always TIMEOUT, whichever phase
   it hit.
+
+## Appendix D. Extension module `wloop_std` (optional)
+
+Secure random bytes and wall-clock time, which a `wasm32-unknown-unknown` Guest cannot get on its own (`now` in chapter 7
+is a monotonic clock). Used by the Guest library `wloop-std`. A Host provides it only when asked to (Node and Kotlin:
+`stdImports()`; Go: `wloop.StdImports()`); a Guest that imports it cannot be instantiated without it. Both imports are
+synchronous.
+
+| import | Arguments | Result |
+|---|---|---|
+| `wloop_std.random_bytes` | `len: U32` | `BYTES` of exactly `len` bytes from a cryptographically secure generator |
+| `wloop_std.unix_time_ms` | none | `I64`: milliseconds since the Unix epoch (wall clock; it may jump) |
+
+- A Host must serve `len` up to 1 MiB (1048576) (MUST) and may answer larger requests with INVALID_ARGUMENT (MAY).
+  `wloop-std` requests at most 64 KiB per call.
+- `wloop-std` also provides getrandom's custom backend (`register_getrandom!`), so that `getrandom` 0.3/0.4 (and the
+  crates built on it) draw from `random_bytes`.

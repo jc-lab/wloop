@@ -37,6 +37,8 @@ s, err := wloop.CallAs[string](ctx, inst, "greet_via_host", "go")
 - If the Guest traps (panics), the instance becomes poisoned: all pending calls end with `TRAP` and Host operations are cancelled.
 - A single `Module` from `Compile` can create many instances. Instances share neither memory nor loop.
 
+`wloop.StdImports()` adds the optional `wloop_std` module (secure random bytes and wall-clock time for guests that use the Rust crate `wloop-std`; spec Appendix D): `myImports.Merge(wloop.StdImports())`.
+
 ## Value conversion
 
 | TV | Go (decoded) | Go → TV (encoding) |

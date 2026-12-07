@@ -240,6 +240,21 @@ class HostImportTest {
     }
 
     @Test
+    fun `wloop_std provides random bytes and wall-clock time`() {
+        val (w, _) = load()
+        for (fn in listOf("std_random_bytes", "std_getrandom")) {
+            val a = w.c(fn, 70_000u) as ByteArray // more than one 64 KiB chunk
+            val b = w.c(fn, 70_000u) as ByteArray
+            assertEquals(70_000, a.size, fn)
+            assertTrue(!a.contentEquals(b), "$fn: two calls returned the same bytes")
+        }
+        val ms = w.c("std_unix_time_ms") as Long
+        assertTrue(kotlin.math.abs(ms - System.currentTimeMillis()) < 5_000, "$ms")
+        val secs = (w.c("std_system_time_secs") as ULong).toLong()
+        assertTrue(kotlin.math.abs(secs - System.currentTimeMillis() / 1000) < 5, "$secs")
+    }
+
+    @Test
     fun `ERROR detail round-trips in both directions`() {
         val (w, _) = load()
         for (withMessage in listOf(true, false)) {

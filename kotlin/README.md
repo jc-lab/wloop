@@ -39,6 +39,8 @@ wl.use {
 - **trap:** If the Guest traps (panics), the instance becomes poisoned, all pending calls end with `TRAP`, and Host operations are cancelled.
 - **Modules and instances:** A single `WloopModule` (parsed and compiled once) can create multiple instances.
 
+`stdImports()` adds the optional `wloop_std` module (secure random bytes and wall-clock time for guests that use the Rust crate `wloop-std`; spec Appendix D): `imports = stdImports() + imports { ... }`.
+
 ## Value conversion
 
 | TV | Kotlin (decoded) | Kotlin → TV (encoding) |

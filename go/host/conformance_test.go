@@ -11,6 +11,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	wloop "github.com/jc-lab/wloop/go/host"
 )
@@ -287,6 +288,20 @@ func TestHostImports(t *testing.T) {
 			eq(t, e.Detail, any(wloop.Struct{Codec: wloop.CodecJSON, Data: []byte(`{"a":[1,"b"]}`)}))
 		}
 		eq(t, call(t, inst, "detail_via_host", `{"b":[1,2]}`), `9:{"b":[1,2]}`)
+	})
+
+	t.Run("wloop_std provides random bytes and wall-clock time", func(t *testing.T) {
+		inst, _ := load(t, loadOpts{})
+		for _, fn := range []string{"std_random_bytes", "std_getrandom"} {
+			a := call(t, inst, fn, uint32(70_000)).([]byte) // more than one 64 KiB chunk
+			b := call(t, inst, fn, uint32(70_000)).([]byte)
+			eq(t, len(a), 70_000)
+			ok(t, !bytes.Equal(a, b), fn+": two calls returned the same bytes")
+		}
+		ms := call(t, inst, "std_unix_time_ms").(int64)
+		ok(t, time.Since(time.UnixMilli(ms)).Abs() < 5*time.Second, ms)
+		secs := call(t, inst, "std_system_time_secs").(uint64)
+		ok(t, time.Since(time.Unix(int64(secs), 0)).Abs() < 5*time.Second, secs)
 	})
 
 	t.Run("host panics become HOST errors", func(t *testing.T) {

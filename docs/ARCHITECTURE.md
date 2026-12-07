@@ -541,7 +541,8 @@ wloop/
 │   ├── guest/
 │   │   ├── wloop/              # TV codec, pool allocator (alloc), Host bindings, logging
 │   │   ├── wloop-macros/       # #[wloop::export], #[wloop::import]
-│   │   └── wloop-http/         # async HTTP client (Host module wloop_http)
+│   │   ├── wloop-http/         # async HTTP client (Host module wloop_http)
+│   │   └── wloop-std/          # secure random bytes, wall clock, getrandom backend (Host module wloop_std)
 │   └── conformance/            # test guest on which every host must produce the same results
 ├── js/
 │   ├── host/                   # TypeScript, npm package @wloop/host

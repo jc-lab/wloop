@@ -255,6 +255,20 @@ describe("host imports", () => {
     assert.equal(x.call("detail_via_host", '{"b":[1,2]}'), '9:{"b":[1,2]}');
   });
 
+  it("wloop_std provides random bytes and wall-clock time", () => {
+    const x = load();
+    for (const fn of ["std_random_bytes", "std_getrandom"]) {
+      const a = x.call(fn, 70_000) as Uint8Array; // more than one 64 KiB chunk
+      const b = x.call(fn, 70_000) as Uint8Array;
+      assert.equal(a.length, 70_000, fn);
+      assert.notDeepEqual(a, b, fn);
+    }
+    const ms = Number(x.call("std_unix_time_ms"));
+    assert.ok(Math.abs(ms - Date.now()) < 5_000, `${ms}`);
+    const secs = Number(x.call("std_system_time_secs"));
+    assert.ok(Math.abs(secs - Date.now() / 1000) < 5, `${secs}`);
+  });
+
   it("unchecked host errors trap the guest", () => {
     const x = load();
     assertWloopError(() => x.call("fail_via_host_unchecked", "bad"), Category.TRAP, /app\.fail failed: HOST\(0\): bad/);
