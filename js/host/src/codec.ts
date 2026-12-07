@@ -229,25 +229,30 @@ function encodeList(mem: GuestMemory, items: unknown[]): bigint {
   }
 }
 
-/** ERROR TV. Uses no memory if there is no message. */
+/** ERROR TV. Uses no memory if there is neither a message nor detail. */
 export function encodeError(mem: GuestMemory, e: WloopError): bigint {
   const msg = e.wireMessage;
-  if (msg === undefined) return errorInline(e.category, e.code);
-  const message = encodeBytes(mem, Kind.STRING, 0, utf8.encode(msg));
+  if (msg === undefined && e.detail === undefined) return errorInline(e.category, e.code);
+  const message = msg === undefined ? UNIT_TV : encodeBytes(mem, Kind.STRING, 0, utf8.encode(msg));
+  let detail = UNIT_TV;
   let rec: number;
   try {
+    if (e.detail !== undefined) detail = encode(mem, e.detail);
     rec = mem.alloc(24, 8);
   } catch (err) {
     mem.freeTv(message);
+    mem.freeTv(detail);
     throw err;
   }
   const dv = mem.view();
   dv.setUint32(rec, e.code >>> 0, true);
   dv.setUint32(rec + 4, e.category >>> 0, true);
   dv.setBigUint64(rec + 8, message, true);
-  dv.setBigUint64(rec + 16, 0n, true);
+  dv.setBigUint64(rec + 16, detail, true);
   return makeTv(Kind.ERROR, Flag.OWNED, e.category, rec);
 }
+
+const UNIT_TV = 0n;
 
 /** ERROR TV that uses no memory (can be built even under OOM). */
 export function errorInline(category: number, code: number): bigint {
@@ -327,7 +332,9 @@ function decodeError(mem: GuestMemory, inline: boolean, category: number, payloa
   const code = dv.getUint32(payload, true);
   const msgTv = dv.getBigUint64(payload + 8, true);
   const msg = splitTv(msgTv).kind === Kind.STRING ? (decode(mem, msgTv) as string) : undefined;
-  return new WloopError(category, code, msg);
+  const detailTv = dv.getBigUint64(payload + 16, true);
+  const detail = splitTv(detailTv).kind === Kind.UNIT ? undefined : decode(mem, detailTv);
+  return new WloopError(category, code, msg, { detail });
 }
 
 function ptrLen(mem: GuestMemory, flags: number, aux: number, payload: number): [number, number] {

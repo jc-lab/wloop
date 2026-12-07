@@ -28,7 +28,7 @@ enum class Category(val id: Int) {
 
 /**
  * An error that crosses the boundary. Maps 1:1 to an ERROR TV.
- * If [wireMessage] is null, it is sent as an inline ERROR that uses no memory.
+ * If [wireMessage] and [detail] are null, it is sent as an inline ERROR that uses no memory.
  */
 class WloopException(
     val category: Category,
@@ -37,6 +37,11 @@ class WloopException(
     cause: Throwable? = null,
     /** Original value when the category is UNKNOWN. */
     val categoryId: Int = category.id,
+    /**
+     * Structured detail (ErrorRecord.detail), decoded like any other value (a STRUCT is a [WStruct]).
+     * Set it when throwing from a Host function to send it to the Guest.
+     */
+    val detail: Any? = null,
 ) : RuntimeException(wireMessage ?: "${category.name}($code)", cause) {
     override fun toString(): String = "WloopException(${category.name}, code=$code): $message"
 

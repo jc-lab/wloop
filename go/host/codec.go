@@ -274,23 +274,33 @@ func encodeList(m guestMem, n int, item func(int) any) (out tv, err error) {
 
 // encodeError builds an ERROR TV. Uses no memory if there is no message.
 func encodeError(m guestMem, e *Error) (tv, error) {
-	if e.Message == "" {
+	if e.Message == "" && e.Detail == nil {
 		return errorInline(e.Category, e.Code), nil
 	}
-	msg, err := encodeBytes(m, KindString, 0, []byte(e.Message))
-	if err != nil {
-		return 0, err
+	var msg, detail tv // UNIT
+	var err error
+	if e.Message != "" {
+		if msg, err = encodeBytes(m, KindString, 0, []byte(e.Message)); err != nil {
+			return 0, err
+		}
+	}
+	if e.Detail != nil {
+		if detail, err = encode(m, e.Detail); err != nil {
+			_ = m.freeTv(msg)
+			return 0, err
+		}
 	}
 	rec, err := m.alloc(24, 8)
 	if err != nil {
 		_ = m.freeTv(msg)
+		_ = m.freeTv(detail)
 		return 0, err
 	}
 	b := m.bytes()
 	le.PutUint32(b[rec:], e.Code)
 	le.PutUint32(b[rec+4:], uint32(e.Category))
 	le.PutUint64(b[rec+8:], uint64(msg))
-	le.PutUint64(b[rec+16:], 0)
+	le.PutUint64(b[rec+16:], uint64(detail))
 	return makeTv(KindError, flagOwned, uint16(e.Category), rec), nil
 }
 
@@ -408,6 +418,13 @@ func decodeError(m guestMem, t tv) (*Error, error) {
 			return nil, err
 		}
 		e.Message = s.(string)
+	}
+	if d := tv(le.Uint64(b[rec+16:])); d.kind() != KindUnit {
+		v, err := decode(m, d)
+		if err != nil {
+			return nil, err
+		}
+		e.Detail = v
 	}
 	return e, nil
 }

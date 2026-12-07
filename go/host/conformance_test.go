@@ -273,6 +273,22 @@ func TestHostImports(t *testing.T) {
 		eq(t, call(t, inst, "fail_via_host", "nope"), "caught HOST: nope")
 	})
 
+	t.Run("ERROR detail round-trips in both directions", func(t *testing.T) {
+		inst, _ := load(t, loadOpts{})
+		for _, withMessage := range []bool{true, false} {
+			e := callErr(t, inst, "fail_with_detail", `{"a":[1,"b"]}`, withMessage)
+			eq(t, e.Category, wloop.CategoryGuest)
+			eq(t, e.Code, uint32(7))
+			want := ""
+			if withMessage {
+				want = "with detail"
+			}
+			eq(t, e.Message, want)
+			eq(t, e.Detail, any(wloop.Struct{Codec: wloop.CodecJSON, Data: []byte(`{"a":[1,"b"]}`)}))
+		}
+		eq(t, call(t, inst, "detail_via_host", `{"b":[1,2]}`), `9:{"b":[1,2]}`)
+	})
+
 	t.Run("host panics become HOST errors", func(t *testing.T) {
 		inst, _ := load(t, loadOpts{overrides: map[string]wloop.HostFunc{
 			"fail": wloop.Func(func(string) string { panic("oops") }),

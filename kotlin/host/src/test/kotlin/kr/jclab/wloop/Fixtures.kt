@@ -46,6 +46,9 @@ fun appImports(p: Probe, overrides: ModuleImports.() -> Unit = {}) = imports {
         function("greet") { name: String -> "hello, $name" }
         function("add") { a: Int, b: Int -> a + b }
         function("fail") { msg: String -> throw RuntimeException(msg) }
+        function("fail_detail") { json: String ->
+            throw WloopException(Category.HOST, 9, "with detail", detail = WStruct(Codec.JSON, json.toByteArray()))
+        }
         raw("echo") { _, args -> args[0] }
         async("add_async") { a: Int, b: Int ->
             delay(1)

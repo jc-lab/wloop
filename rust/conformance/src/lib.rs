@@ -11,6 +11,7 @@
 //! | `app.greet(name: STRING) -> STRING` | `"hello, " + name` |
 //! | `app.add(a: I32, b: I32) -> I32` | `a + b` |
 //! | `app.fail(msg: STRING) -> ERROR` | throws an error with `msg` as the message |
+//! | `app.fail_detail(json: STRING) -> ERROR` | throws a HOST error with code 9 whose detail is a JSON STRUCT holding `json` as is |
 //! | `app.echo(v: any) -> any` | returns the received value as is (copies the borrowed value and returns it OWNED) |
 //! | `app.add_async(a: I32, b: I32) -> PROMISE_H(I32)` | `a + b`, asynchronously |
 //! | `app.fail_async(msg: STRING) -> PROMISE_H(ERROR)` | fails asynchronously |
@@ -203,6 +204,32 @@ fn fail_via_host(msg: String) -> String {
     match host_fail(&msg) {
         Ok(s) => format!("unexpected ok: {s}"),
         Err(e) => format!("caught {}: {}", e.category_name(), e.message.unwrap_or_default()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ERROR detail
+// ---------------------------------------------------------------------------
+
+/// Fails with GUEST code 7 carrying `json` as a JSON STRUCT detail (with or without a message).
+#[wloop::export]
+fn fail_with_detail(json: String, with_message: bool) -> Result<(), Error> {
+    let e = if with_message { Error::guest(7, "with detail") } else { Error::code_only(wloop::category::GUEST, 7) };
+    Err(e.with_json_detail(json))
+}
+
+#[wloop::import(module = "app")]
+unsafe extern "C" {
+    #[link_name = "fail_detail"]
+    fn host_fail_detail(json: &str) -> Result<(), Error>;
+}
+
+/// Receives the Host error from `app.fail_detail` and returns `"<code>:<detail JSON>"`.
+#[wloop::export]
+fn detail_via_host(json: String) -> String {
+    match host_fail_detail(&json) {
+        Ok(()) => "unexpected ok".into(),
+        Err(e) => format!("{}:{}", e.code, e.detail.as_ref().and_then(|d| d.as_json()).unwrap_or("-")),
     }
 }
 

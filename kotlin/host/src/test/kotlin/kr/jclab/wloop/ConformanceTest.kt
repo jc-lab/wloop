@@ -240,6 +240,18 @@ class HostImportTest {
     }
 
     @Test
+    fun `ERROR detail round-trips in both directions`() {
+        val (w, _) = load()
+        for (withMessage in listOf(true, false)) {
+            val e = w.err("fail_with_detail", "{\"a\":[1,\"b\"]}", withMessage)
+            assertErr(e, Category.GUEST, code = 7)
+            assertEquals(if (withMessage) "with detail" else null, e.wireMessage)
+            assertEquals(WStruct(Codec.JSON, "{\"a\":[1,\"b\"]}".toByteArray()), e.detail)
+        }
+        assertEquals("9:{\"b\":[1,2]}", w.c("detail_via_host", "{\"b\":[1,2]}"))
+    }
+
+    @Test
     fun `unchecked host errors trap the guest`() {
         val (w, _) = load()
         assertErr(w.err("fail_via_host_unchecked", "bad"), Category.TRAP, "app\\.fail failed: HOST\\(0\\): bad")

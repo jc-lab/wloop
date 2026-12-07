@@ -122,20 +122,24 @@ internal object TvCodec {
         }
     }
 
-    /** ERROR TV. Uses no memory if there is no message. */
+    /** ERROR TV. Uses no memory if there is neither a message nor detail. */
     fun encodeError(m: GuestMemory, e: WloopException): Tv {
-        val msg = e.wireMessage ?: return errorInline(e.categoryId, e.code)
-        val message = encodeBytes(m, Kind.STRING, 0, msg.toByteArray(Charsets.UTF_8))
+        val msg = e.wireMessage
+        if (msg == null && e.detail == null) return errorInline(e.categoryId, e.code)
+        val message = if (msg == null) Tv.UNIT else encodeBytes(m, Kind.STRING, 0, msg.toByteArray(Charsets.UTF_8))
+        var detail = Tv.UNIT
         val rec = try {
+            if (e.detail != null) detail = encode(m, e.detail)
             m.alloc(24, 8)
         } catch (err: Throwable) {
             runCatching { m.freeTv(message) }
+            runCatching { m.freeTv(detail) }
             throw err
         }
         m.memory.writeI32(rec, e.code)
         m.memory.writeI32(rec + 4, e.categoryId)
         m.memory.writeLong(rec + 8, message.raw)
-        m.memory.writeLong(rec + 16, 0)
+        m.memory.writeLong(rec + 16, detail.raw)
         return Tv.of(Kind.ERROR, Flag.OWNED, e.categoryId, rec)
     }
 
@@ -204,7 +208,9 @@ internal object TvCodec {
         val code = m.memory.readInt(rec)
         val msgTv = Tv(m.memory.readLong(rec + 8))
         val msg = if (msgTv.kind == Kind.STRING) decode(m, msgTv) as String else null
-        return WloopException(c, code, msg, null, t.aux)
+        val detailTv = Tv(m.memory.readLong(rec + 16))
+        val detail = if (detailTv.kind == Kind.UNIT) null else decode(m, detailTv)
+        return WloopException(c, code, msg, null, t.aux, detail)
     }
 
     fun checkRange(m: GuestMemory, p: Int, n: Long) {

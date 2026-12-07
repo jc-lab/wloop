@@ -105,6 +105,11 @@ A receiver that gets an undefined kind must treat it as a decoding error (`INVAL
   };
   ```
   An OWNED ERROR frees the record together with the OWNED TVs inside it.
+- `detail` carries structured information (for example a JSON STRUCT listing per-server failures) so that it does not
+  have to be packed into the message. Hosts decode it like any other value and expose it on their error type
+  (`detail` / `Detail`), and send it when a Host function throws an error that carries one. The Rust guest library keeps
+  a STRUCT detail (`Error::detail`, `Error::with_json_detail`) and frees any other kind.
+- An error with neither a message nor detail may use INLINE_SMALL; one with detail always uses the record form.
 
 | category | Name | Meaning |
 |---|---|---|

@@ -75,7 +75,10 @@ func appImports(p *probe) wloop.Imports {
 		"greet": wloop.Func(func(name string) string { return "hello, " + name }),
 		"add":   wloop.Func(func(a, b int32) int32 { return a + b }),
 		"fail":  wloop.Func(func(msg string) (string, error) { return "", errors.New(msg) }),
-		"echo":  func(_ *wloop.HostCall, args []any) (any, error) { return args[0], nil },
+		"fail_detail": wloop.Func(func(json string) error {
+			return &wloop.Error{Category: wloop.CategoryHost, Code: 9, Message: "with detail", Detail: wloop.Struct{Codec: wloop.CodecJSON, Data: []byte(json)}}
+		}),
+		"echo": func(_ *wloop.HostCall, args []any) (any, error) { return args[0], nil },
 		"add_async": wloop.AsyncFunc(func(ctx context.Context, a, b int32) int32 {
 			time.Sleep(time.Millisecond)
 			return a + b

@@ -7,12 +7,18 @@ import { Category, categoryName } from "./tv.ts";
 export class WloopError extends Error {
   readonly category: number;
   readonly code: number;
+  /**
+   * Structured detail (ErrorRecord.detail), e.g. an object for a JSON STRUCT. undefined if there is none.
+   * Set it when throwing from a Host function to send it to the Guest.
+   */
+  readonly detail: unknown;
 
-  constructor(category: number, code: number, message?: string, options?: { cause?: unknown }) {
+  constructor(category: number, code: number, message?: string, options?: { cause?: unknown; detail?: unknown }) {
     super(message ?? `${categoryName(category)}(${code})`, options);
     this.name = "WloopError";
     this.category = category;
     this.code = code;
+    this.detail = options?.detail;
   }
 
   get categoryName(): string {

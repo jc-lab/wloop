@@ -237,6 +237,24 @@ describe("host imports", () => {
     assert.equal(x.call("fail_via_host", "nope"), "caught HOST: nope");
   });
 
+  it("ERROR detail round-trips in both directions", () => {
+    const x = load();
+    for (const withMessage of [true, false]) {
+      assert.throws(
+        () => x.call("fail_with_detail", '{"a":[1,"b"]}', withMessage),
+        (e: unknown) => {
+          assert.ok(e instanceof WloopError, String(e));
+          assert.equal(e.category, Category.GUEST);
+          assert.equal(e.code, 7);
+          assert.equal(e.wireMessage, withMessage ? "with detail" : undefined);
+          assert.deepEqual(e.detail, { a: [1, "b"] }); // a JSON STRUCT decodes to an object
+          return true;
+        },
+      );
+    }
+    assert.equal(x.call("detail_via_host", '{"b":[1,2]}'), '9:{"b":[1,2]}');
+  });
+
   it("unchecked host errors trap the guest", () => {
     const x = load();
     assertWloopError(() => x.call("fail_via_host_unchecked", "bad"), Category.TRAP, /app\.fail failed: HOST\(0\): bad/);

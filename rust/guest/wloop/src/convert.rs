@@ -470,18 +470,16 @@ impl<T: FromTv> FromTv for Option<T> {
 
 impl IntoTv for Error {
     fn into_tv(self) -> Tv {
-        match self.message {
-            None => Tv::error_inline(self.category, self.code),
-            Some(msg) => {
-                let rec = Box::into_raw(Box::new(ErrorRecord {
-                    code: self.code,
-                    category: self.category as u32,
-                    message: msg.into_tv().0,
-                    detail: Tv::UNIT.0,
-                }));
-                Tv::new(kind::ERROR, flag::OWNED, self.category, ptr_u32(rec))
-            }
+        if self.message.is_none() && self.detail.is_none() {
+            return Tv::error_inline(self.category, self.code);
         }
+        let rec = Box::into_raw(Box::new(ErrorRecord {
+            code: self.code,
+            category: self.category as u32,
+            message: self.message.into_tv().0,
+            detail: self.detail.into_tv().0,
+        }));
+        Tv::new(kind::ERROR, flag::OWNED, self.category, ptr_u32(rec))
     }
 }
 
@@ -496,11 +494,18 @@ impl FromTv for Error {
         }
         let r = unsafe { addr::<ErrorRecord>(tv.payload()).read() };
         let message = Option::<String>::from_tv(inner(tv, r.message)).unwrap_or(None);
-        free_tv(inner(tv, r.detail));
+        // Only STRUCT detail is kept (it is what Error can carry); any other kind is freed.
+        let detail = inner(tv, r.detail);
+        let detail = if detail.kind() == kind::STRUCT {
+            Struct::from_tv(detail).ok()
+        } else {
+            free_tv(detail);
+            None
+        };
         if tv.is_owned() {
             unsafe { free_block(tv.payload(), 24, 8) };
         }
-        Ok(Error { category: tv.aux(), code: r.code, message })
+        Ok(Error { category: tv.aux(), code: r.code, message, detail })
     }
 }
 

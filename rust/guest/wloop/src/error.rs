@@ -3,6 +3,7 @@
 
 //! wloop errors (spec/ABI.md 2.5).
 
+use crate::convert::Struct;
 use crate::tv::category;
 use std::fmt;
 
@@ -12,16 +13,29 @@ pub struct Error {
     pub category: u16,
     pub code: u32,
     pub message: Option<String>,
+    /// Structured detail (ErrorRecord.detail), e.g. a JSON STRUCT. Hosts expose it as the error's `detail`.
+    pub detail: Option<Struct>,
 }
 
 impl Error {
     pub fn new(category: u16, code: u32, message: impl Into<String>) -> Self {
-        Error { category, code, message: Some(message.into()) }
+        Error { category, code, message: Some(message.into()), detail: None }
     }
 
     /// Error without a message (encoded as INLINE_SMALL).
     pub fn code_only(category: u16, code: u32) -> Self {
-        Error { category, code, message: None }
+        Error { category, code, message: None, detail: None }
+    }
+
+    /// Attaches structured detail. An error with detail is always encoded as an ErrorRecord.
+    pub fn with_detail(mut self, detail: Struct) -> Self {
+        self.detail = Some(detail);
+        self
+    }
+
+    /// Attaches a JSON document as detail.
+    pub fn with_json_detail(self, json: impl Into<String>) -> Self {
+        self.with_detail(Struct::json(json))
     }
 
     /// Guest application error.

@@ -39,8 +39,11 @@ func (c Category) String() string {
 type Error struct {
 	Category Category
 	Code     uint32
-	// If Message is empty, it is sent as an inline ERROR that uses no memory.
+	// If Message is empty and Detail is nil, it is sent as an inline ERROR that uses no memory.
 	Message string
+	// Detail is structured detail (ErrorRecord.detail). Decoded like any other value (a JSON STRUCT is a Struct);
+	// when sent, it is encoded like any other value too (maps and structs become a JSON STRUCT).
+	Detail any
 	// Cause is the Host-side cause (not transmitted).
 	Cause error
 }
