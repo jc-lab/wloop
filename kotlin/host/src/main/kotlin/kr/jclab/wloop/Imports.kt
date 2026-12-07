@@ -76,6 +76,32 @@ class ModuleImports @PublishedApi internal constructor(
             body(arg(c, a, 0, typeOf<A>()) as A, arg(c, a, 1, typeOf<B>()) as B, arg(c, a, 2, typeOf<C>()) as C)
         }
 
+    inline fun <reified A, reified B, reified C, reified D> function(name: String, noinline body: (A, B, C, D) -> Any?) =
+        raw(name) { c, a ->
+            arity(c, a, 4)
+            body(arg(c, a, 0, typeOf<A>()) as A, arg(c, a, 1, typeOf<B>()) as B, arg(c, a, 2, typeOf<C>()) as C, arg(c, a, 3, typeOf<D>()) as D)
+        }
+
+    inline fun <reified A, reified B, reified C, reified D, reified E> function(name: String, noinline body: (A, B, C, D, E) -> Any?) =
+        raw(name) { c, a ->
+            arity(c, a, 5)
+            body(
+                arg(c, a, 0, typeOf<A>()) as A, arg(c, a, 1, typeOf<B>()) as B, arg(c, a, 2, typeOf<C>()) as C,
+                arg(c, a, 3, typeOf<D>()) as D, arg(c, a, 4, typeOf<E>()) as E,
+            )
+        }
+
+    inline fun <reified A, reified B, reified C, reified D, reified E, reified F> function(
+        name: String,
+        noinline body: (A, B, C, D, E, F) -> Any?,
+    ) = raw(name) { c, a ->
+        arity(c, a, 6)
+        body(
+            arg(c, a, 0, typeOf<A>()) as A, arg(c, a, 1, typeOf<B>()) as B, arg(c, a, 2, typeOf<C>()) as C,
+            arg(c, a, 3, typeOf<D>()) as D, arg(c, a, 4, typeOf<E>()) as E, arg(c, a, 5, typeOf<F>()) as F,
+        )
+    }
+
     fun async(name: String, body: suspend () -> Any?) =
         rawAsync(name) { c, a -> arity(c, a, 0); body() }
 
@@ -91,6 +117,12 @@ class ModuleImports @PublishedApi internal constructor(
             body(arg(c, a, 0, typeOf<A>()) as A, arg(c, a, 1, typeOf<B>()) as B, arg(c, a, 2, typeOf<C>()) as C)
         }
 
+    inline fun <reified A, reified B, reified C, reified D> async(name: String, noinline body: suspend (A, B, C, D) -> Any?) =
+        rawAsync(name) { c, a ->
+            arity(c, a, 4)
+            body(arg(c, a, 0, typeOf<A>()) as A, arg(c, a, 1, typeOf<B>()) as B, arg(c, a, 2, typeOf<C>()) as C, arg(c, a, 3, typeOf<D>()) as D)
+        }
+
     inline fun <reified A, reified B, reified C, reified D, reified E> async(
         name: String,
         noinline body: suspend (A, B, C, D, E) -> Any?,
@@ -99,6 +131,17 @@ class ModuleImports @PublishedApi internal constructor(
         body(
             arg(c, a, 0, typeOf<A>()) as A, arg(c, a, 1, typeOf<B>()) as B, arg(c, a, 2, typeOf<C>()) as C,
             arg(c, a, 3, typeOf<D>()) as D, arg(c, a, 4, typeOf<E>()) as E,
+        )
+    }
+
+    inline fun <reified A, reified B, reified C, reified D, reified E, reified F> async(
+        name: String,
+        noinline body: suspend (A, B, C, D, E, F) -> Any?,
+    ) = rawAsync(name) { c, a ->
+        arity(c, a, 6)
+        body(
+            arg(c, a, 0, typeOf<A>()) as A, arg(c, a, 1, typeOf<B>()) as B, arg(c, a, 2, typeOf<C>()) as C,
+            arg(c, a, 3, typeOf<D>()) as D, arg(c, a, 4, typeOf<E>()) as E, arg(c, a, 5, typeOf<F>()) as F,
         )
     }
 

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -67,6 +68,30 @@ func newHTTPServer(t *testing.T) *httpServer {
 		b, _ := io.ReadAll(r.Body)
 		fmt.Fprintf(w, "%s %s %s", r.Method, r.Header.Get("content-type"), b)
 	})
+	mux.HandleFunc("/redirect", func(w http.ResponseWriter, r *http.Request) {
+		status, _ := strconv.Atoi(r.URL.Query().Get("status"))
+		w.Header().Set("location", r.URL.Query().Get("to"))
+		w.WriteHeader(status)
+		io.WriteString(w, "redirecting")
+	})
+	mux.HandleFunc("/loop", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("location", "/loop")
+		w.WriteHeader(302)
+	})
+	mux.HandleFunc("/inspect", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		h := func(n string) string {
+			if v := r.Header.Get(n); v != "" {
+				return v
+			}
+			return "-"
+		}
+		fmt.Fprintf(w, "%s auth=%s cookie=%s type=%s body=%s", r.Method, h("authorization"), h("cookie"), h("content-type"), b)
+	})
+	mux.HandleFunc("/drop", func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, _ := w.(http.Hijacker).Hijack() // connection established, request received, no response
+		conn.Close()
+	})
 	s.Server = httptest.NewServer(mux)
 	t.Cleanup(s.Close)
 	return s
@@ -85,6 +110,7 @@ func loadHTTP(t *testing.T, opts wloophttp.Options) *wloop.Instance {
 func TestHTTPFetchExample(t *testing.T) {
 	srv := newHTTPServer(t)
 	base := srv.URL
+	otherOrigin := strings.Replace(base, "127.0.0.1", "localhost", 1) // the same server under another origin
 
 	t.Run("fetches a page and extracts the title", func(t *testing.T) {
 		inst := loadHTTP(t, wloophttp.Options{})
@@ -158,11 +184,74 @@ func TestHTTPFetchExample(t *testing.T) {
 		eq(t, e.Code, wloophttp.CodeTooLarge)
 	})
 
-	t.Run("reports connection failures as NETWORK errors", func(t *testing.T) {
+	t.Run("reports a refused connection as CONNECT (request not sent)", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0") // a port that was just bound and released
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := ln.Addr().String()
+		ln.Close()
 		inst := loadHTTP(t, wloophttp.Options{})
-		e := callErr(t, inst, "fetch_title", "http://127.0.0.1:1/")
+		e := callErr(t, inst, "fetch_title", "http://"+addr+"/")
+		wantErr(t, e, wloop.CategoryHost, "")
+		eq(t, e.Code, wloophttp.CodeConnect)
+	})
+
+	t.Run("reports a connection dropped after the request as NETWORK", func(t *testing.T) {
+		inst := loadHTTP(t, wloophttp.Options{})
+		e := callErr(t, inst, "fetch_title", base+"/drop")
 		wantErr(t, e, wloop.CategoryHost, "")
 		eq(t, e.Code, wloophttp.CodeNetwork)
+	})
+
+	request := func(t *testing.T, inst *wloop.Instance, method, u string, headers [][2]string, body any, manual bool) any {
+		t.Helper()
+		if headers == nil {
+			headers = [][2]string{}
+		}
+		return call(t, inst, "request", method, u, headers, body, manual)
+	}
+	to := func(status int, target string) string {
+		return fmt.Sprintf("%s/redirect?status=%d&to=%s", base, status, url.QueryEscape(target))
+	}
+
+	t.Run("redirects: follows, keeping credentials on the same origin", func(t *testing.T) {
+		r := request(t, loadHTTP(t, wloophttp.Options{}), "GET", to(302, "/inspect"), [][2]string{{"authorization", "a"}}, nil, false)
+		eq(t, r, []any{uint32(200), "", "GET auth=a cookie=- type=- body="})
+	})
+
+	t.Run("redirects: 303 turns a POST into a body-less GET", func(t *testing.T) {
+		r := request(t, loadHTTP(t, wloophttp.Options{}), "POST", to(303, "/inspect"), [][2]string{{"content-type", "text/plain"}}, "hi", false)
+		eq(t, r, []any{uint32(200), "", "GET auth=- cookie=- type=- body="})
+	})
+
+	t.Run("redirects: 307 keeps the method and body", func(t *testing.T) {
+		r := request(t, loadHTTP(t, wloophttp.Options{}), "POST", to(307, "/inspect"), [][2]string{{"content-type", "text/plain"}}, "hi", false)
+		eq(t, r, []any{uint32(200), "", "POST auth=- cookie=- type=text/plain body=hi"})
+	})
+
+	t.Run("redirects: drops credentials when the origin changes", func(t *testing.T) {
+		hs := [][2]string{{"authorization", "a"}, {"cookie", "c=1"}}
+		r := request(t, loadHTTP(t, wloophttp.Options{}), "GET", to(302, otherOrigin+"/inspect"), hs, nil, false)
+		eq(t, r, []any{uint32(200), "", "GET auth=- cookie=- type=- body="})
+	})
+
+	t.Run("redirects: manual mode returns the 3xx response as is", func(t *testing.T) {
+		r := request(t, loadHTTP(t, wloophttp.Options{}), "GET", to(302, "/inspect"), nil, nil, true)
+		eq(t, r, []any{uint32(302), "/inspect", "redirecting"})
+	})
+
+	t.Run("redirects: every target is checked against the allowlist", func(t *testing.T) {
+		inst := loadHTTP(t, wloophttp.Options{Allow: []string{"127.0.0.1"}})
+		e := callErr(t, inst, "request", "GET", to(302, otherOrigin+"/inspect"), [][2]string{}, nil, false)
+		wantErr(t, e, wloop.CategoryHost, "not allowed: localhost")
+		eq(t, e.Code, wloophttp.CodeDenied)
+	})
+
+	t.Run("redirects: stops after 20", func(t *testing.T) {
+		e := callErr(t, loadHTTP(t, wloophttp.Options{}), "request", "GET", base+"/loop", [][2]string{}, nil, false)
+		wantErr(t, e, wloop.CategoryHost, "")
+		eq(t, e.Code, wloophttp.CodeTooManyRedirects)
 	})
 
 	t.Run("large responses flow into guest memory", func(t *testing.T) {

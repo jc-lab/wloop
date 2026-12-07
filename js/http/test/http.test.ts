@@ -20,6 +20,8 @@ const WASM = fileURLToPath(
 let module: WebAssembly.Module;
 let server: Server;
 let base: string;
+/** The same server under another origin (host name differs). */
+let otherOrigin: string;
 let slowAborted = 0;
 let inFlight = 0;
 let maxInFlight = 0;
@@ -57,13 +59,32 @@ before(async () => {
       const chunks: Buffer[] = [];
       req.on("data", (c) => chunks.push(c));
       req.on("end", () => res.end(`${req.method} ${req.headers["content-type"]} ${Buffer.concat(chunks).toString()}`));
+    } else if (url.pathname === "/redirect") {
+      res.statusCode = Number(url.searchParams.get("status"));
+      res.setHeader("location", url.searchParams.get("to")!);
+      res.end("redirecting");
+    } else if (url.pathname === "/loop") {
+      res.statusCode = 302;
+      res.setHeader("location", "/loop");
+      res.end();
+    } else if (url.pathname === "/inspect") {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const h = (n: string) => req.headers[n] ?? "-";
+        res.end(`${req.method} auth=${h("authorization")} cookie=${h("cookie")} type=${h("content-type")} body=${Buffer.concat(chunks)}`);
+      });
+    } else if (url.pathname === "/drop") {
+      req.socket.destroy(); // connection established, request received, no response
     } else {
       res.statusCode = 500;
       res.end();
     }
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const port = (server.address() as AddressInfo).port;
+  base = `http://127.0.0.1:${port}`;
+  otherOrigin = `http://localhost:${port}`;
 });
 
 after(() => {
@@ -149,9 +170,59 @@ describe("http-fetch example", () => {
     await rejectsWith(w.callAsync("fetch_title", `${base}/big?n=5000`), Category.HOST, HttpErrorCode.TOO_LARGE);
   });
 
-  it("reports connection failures as NETWORK errors", async () => {
+  it("reports a refused connection as CONNECT (request not sent)", async () => {
+    // A port that was just bound and released: nothing listens there. (Port 1 would not do: fetch blocks it outright.)
+    const probe = createServer();
+    await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
+    const port = (probe.address() as AddressInfo).port;
+    await new Promise((r) => probe.close(r));
     const w = load();
-    await rejectsWith(w.callAsync("fetch_title", "http://127.0.0.1:1/"), Category.HOST, HttpErrorCode.NETWORK);
+    await rejectsWith(w.callAsync("fetch_title", `http://127.0.0.1:${port}/`), Category.HOST, HttpErrorCode.CONNECT);
+  });
+
+  it("reports a connection dropped after the request as NETWORK", async () => {
+    const w = load();
+    await rejectsWith(w.callAsync("fetch_title", `${base}/drop`), Category.HOST, HttpErrorCode.NETWORK);
+  });
+
+  describe("redirects", () => {
+    const req = (w: Wloop, method: string, url: string, headers: [string, string][] = [], body: string | null = null, manual = false) =>
+      w.callAsync("request", method, url, headers, body, manual);
+    const to = (status: number, target: string) => `${base}/redirect?status=${status}&to=${encodeURIComponent(target)}`;
+
+    it("follows a redirect, keeping credentials on the same origin", async () => {
+      const r = await req(load(), "GET", to(302, "/inspect"), [["authorization", "a"]]);
+      assert.deepEqual(r, [200, "", "GET auth=a cookie=- type=- body="]);
+    });
+
+    it("303 turns a POST into a body-less GET", async () => {
+      const r = await req(load(), "POST", to(303, "/inspect"), [["content-type", "text/plain"]], "hi");
+      assert.deepEqual(r, [200, "", "GET auth=- cookie=- type=- body="]);
+    });
+
+    it("307 keeps the method and body", async () => {
+      const r = await req(load(), "POST", to(307, "/inspect"), [["content-type", "text/plain"]], "hi");
+      assert.deepEqual(r, [200, "", "POST auth=- cookie=- type=text/plain body=hi"]);
+    });
+
+    it("drops credentials when the origin changes", async () => {
+      const r = await req(load(), "GET", to(302, `${otherOrigin}/inspect`), [["authorization", "a"], ["cookie", "c=1"]]);
+      assert.deepEqual(r, [200, "", "GET auth=- cookie=- type=- body="]);
+    });
+
+    it("manual mode returns the 3xx response as is", async () => {
+      const r = await req(load(), "GET", to(302, "/inspect"), [], null, true);
+      assert.deepEqual(r, [302, "/inspect", "redirecting"]);
+    });
+
+    it("checks every redirect target against the allowlist", async () => {
+      const w = load({ allow: ["127.0.0.1"] });
+      await rejectsWith(req(w, "GET", to(302, `${otherOrigin}/inspect`)), Category.HOST, HttpErrorCode.DENIED, /not allowed: localhost/);
+    });
+
+    it("stops after 20 redirects", async () => {
+      await rejectsWith(req(load(), "GET", `${base}/loop`), Category.HOST, HttpErrorCode.TOO_MANY_REDIRECTS);
+    });
   });
 
   it("large responses flow into guest memory", async () => {

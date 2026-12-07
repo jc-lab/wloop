@@ -6,9 +6,10 @@
 //! - `fetch_title(url)`: fetches a page and extracts its `<title>`.
 //! - `fetch_titles(urls)`: fetches multiple pages **concurrently**.
 //! - `post_echo(url, body)`: sends a POST request and returns the response body.
+//! - `request(method, url, headers, body, manual_redirect)`: a raw request, used by the Host tests.
 
 use wloop::{rt, Error};
-use wloop_http::{fetch, Request};
+use wloop_http::{fetch, Redirect, Request};
 
 /// Finds the `<title>` content in HTML (case-insensitive, whitespace normalized).
 fn extract_title(html: &str) -> Option<String> {
@@ -44,6 +45,27 @@ async fn post_echo(url: String, body: String) -> Result<String, Error> {
     let resp = fetch(Request::post(&url, body).header("content-type", "text/plain")).await?;
     let status = resp.status;
     Ok(format!("{status} {}", resp.into_text()?))
+}
+
+/// Sends a request as given and returns `(status, location header or "", body text)`.
+#[wloop::export]
+async fn request(
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+    manual_redirect: bool,
+) -> Result<(u32, String, String), Error> {
+    let mut req = Request::new(method, url).redirect(if manual_redirect { Redirect::Manual } else { Redirect::Follow });
+    for (k, v) in headers {
+        req = req.header(k, v);
+    }
+    if let Some(b) = body {
+        req = req.body(b);
+    }
+    let resp = fetch(req).await?;
+    let location = resp.header("location").unwrap_or_default().to_string();
+    Ok((resp.status as u32, location, resp.into_text()?))
 }
 
 #[cfg(test)]

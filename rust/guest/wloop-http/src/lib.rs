@@ -14,9 +14,10 @@
 //!
 //! | import | Arguments | Result |
 //! |---|---|---|
-//! | `fetch` | `method: STRING, url: STRING, headers: LIST<LIST[STRING, STRING]>, body: BYTES \| UNIT, timeout_ms: U32 \| UNIT` | `PROMISE_H` → `LIST[status: U32, headers: LIST<LIST[STRING, STRING]>, body: BYTES]` |
+//! | `fetch` | `method: STRING, url: STRING, headers: LIST<LIST[STRING, STRING]>, body: BYTES \| UNIT, timeout_ms: U32 \| UNIT, redirect: STRING \| UNIT` | `PROMISE_H` → `LIST[status: U32, headers: LIST<LIST[STRING, STRING]>, body: BYTES]` |
 //!
 //! Failures are returned as an ERROR TV. The category is `HOST` (codes in [`code`]) or `TIMEOUT` / `CANCELLED`.
+//! Redirect handling is described on [`Redirect`]; the full rules are in spec/ABI.md Appendix C.
 
 use wloop::{category, Error};
 
@@ -26,10 +27,36 @@ pub mod code {
     pub const INVALID_URL: u32 = 1;
     /// Rejected by Host policy (allowlist).
     pub const DENIED: u32 = 2;
-    /// Connection/transfer failure.
+    /// Failure after a connection was established: the request may have been sent.
     pub const NETWORK: u32 = 3;
     /// Response body exceeds the Host limit.
     pub const TOO_LARGE: u32 = 4;
+    /// No connection could be established (DNS, connection refused or timed out, TLS handshake).
+    /// The request was not sent, so it is safe to retry elsewhere.
+    pub const CONNECT: u32 = 5;
+    /// More than 20 redirects.
+    pub const TOO_MANY_REDIRECTS: u32 = 6;
+}
+
+/// What the Host does with a 3xx response.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Redirect {
+    /// Follow redirects (up to 20). Every hop is checked against the Host policy again, a 303 (or a 301/302 for a POST)
+    /// continues as a GET without a body, and `authorization` / `proxy-authorization` / `cookie` headers are dropped
+    /// when the origin changes.
+    #[default]
+    Follow,
+    /// Return the 3xx response as is. Use this for signed requests, whose signature a redirect would invalidate.
+    Manual,
+}
+
+impl Redirect {
+    fn as_str(self) -> &'static str {
+        match self {
+            Redirect::Follow => "follow",
+            Redirect::Manual => "manual",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,11 +66,12 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
     pub timeout_ms: Option<u32>,
+    pub redirect: Redirect,
 }
 
 impl Request {
     pub fn new(method: impl Into<String>, url: impl Into<String>) -> Self {
-        Request { method: method.into(), url: url.into(), headers: Vec::new(), body: None, timeout_ms: None }
+        Request { method: method.into(), url: url.into(), headers: Vec::new(), body: None, timeout_ms: None, redirect: Redirect::Follow }
     }
 
     pub fn get(url: impl Into<String>) -> Self {
@@ -66,6 +94,11 @@ impl Request {
 
     pub fn timeout_ms(mut self, ms: u32) -> Self {
         self.timeout_ms = Some(ms);
+        self
+    }
+
+    pub fn redirect(mut self, redirect: Redirect) -> Self {
+        self.redirect = redirect;
         self
     }
 }
@@ -111,12 +144,13 @@ unsafe extern "C" {
         headers: &[(String, String)],
         body: &Option<Vec<u8>>,
         timeout_ms: &Option<u32>,
+        redirect: &str,
     ) -> Result<(u32, Vec<(String, String)>, Vec<u8>), Error>;
 }
 
 /// Sends an HTTP request. The request starts as soon as this function is called, and dropping the returned future cancels it.
 pub fn fetch(req: Request) -> impl std::future::Future<Output = Result<Response, Error>> + 'static {
-    let call = raw_fetch(&req.method, &req.url, &req.headers, &req.body, &req.timeout_ms);
+    let call = raw_fetch(&req.method, &req.url, &req.headers, &req.body, &req.timeout_ms, req.redirect.as_str());
     async move {
         let (status, headers, body) = call.await?;
         Ok(Response { status: status as u16, headers, body })

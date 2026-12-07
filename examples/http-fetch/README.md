@@ -38,5 +38,6 @@ cd examples/http-fetch/kotlin && ../../../kotlin/gradlew run --args="https://exa
 | `fetch_titles(urls) -> Vec<Result<String>>` | requests all URLs concurrently |
 | `fetch_title_within(url, limit_ms)` | time limit; the request is cancelled if it is exceeded |
 | `post_echo(url, body)` | POST request, then `"<status> <body>"` |
+| `request(method, url, headers, body, manual_redirect)` | raw request, then `(status, location, body)`; used by the Host tests |
 
 Tests: `js/http/test/http.test.ts`, `go/host/wloophttp/http_test.go`, `kotlin/http/src/test/kotlin/kr/jclab/wloop/http/HttpTest.kt` (using a local HTTP server).

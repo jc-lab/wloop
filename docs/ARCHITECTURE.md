@@ -493,6 +493,8 @@ val title: String = wl.callAs("fetch_title", "https://example.com") // suspend; 
 
 Implementation: `rust/guest/wloop-http` (Guest client); Host modules kept out of the core runtimes: `js/http` (`@wloop/host-http`), `go/host/wloophttp`, `kotlin/http` (`wloop-host-http`); `examples/http-fetch/`.
 
+The Host modules follow redirects themselves instead of leaving them to the language's HTTP client, so that every hop is checked against the allowlist and credentials are dropped when the origin changes (`Redirect::Manual` returns the 3xx instead). A failure to connect (code 5) is reported apart from a failure after the request may have been sent (code 3), so a Guest knows when a retry elsewhere is safe. The normative rules are in spec Appendix C.
+
 ### Guest
 
 ```rust

@@ -17,7 +17,10 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.URLEncoder
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
@@ -30,6 +33,8 @@ import kotlin.test.assertTrue
 class HttpTest {
     private lateinit var server: HttpServer
     private lateinit var base: String
+    /** The same server under another origin (host name differs). */
+    private lateinit var otherOrigin: String
     private val slowAborted = AtomicInteger()
     private val inFlight = AtomicInteger()
     private val maxInFlight = AtomicInteger()
@@ -78,8 +83,22 @@ class HttpTest {
             val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
             ex.reply(200, "${ex.requestMethod} ${ex.requestHeaders.getFirst("content-type")} $body".toByteArray())
         }
+        server.createContext("/redirect") { ex ->
+            ex.responseHeaders.add("location", ex.query("to")!!)
+            ex.reply(ex.query("status")!!.toInt(), "redirecting".toByteArray())
+        }
+        server.createContext("/loop") { ex ->
+            ex.responseHeaders.add("location", "/loop")
+            ex.reply(302, ByteArray(0))
+        }
+        server.createContext("/inspect") { ex ->
+            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            fun h(n: String) = ex.requestHeaders.getFirst(n) ?: "-"
+            ex.reply(200, "${ex.requestMethod} auth=${h("authorization")} cookie=${h("cookie")} type=${h("content-type")} body=$body".toByteArray())
+        }
         server.start()
         base = "http://127.0.0.1:${server.address.port}"
+        otherOrigin = "http://localhost:${server.address.port}"
     }
 
     @AfterTest
@@ -168,8 +187,85 @@ class HttpTest {
     }
 
     @Test
-    fun `reports connection failures as NETWORK errors`() {
-        assertErr(load().err("fetch_title", "http://127.0.0.1:1/"), Category.HOST, code = HttpErrorCode.NETWORK)
+    fun `reports a refused connection as CONNECT (request not sent)`() {
+        val port = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort } // bound, then released
+        assertErr(load().err("fetch_title", "http://127.0.0.1:$port/"), Category.HOST, code = HttpErrorCode.CONNECT)
+    }
+
+    @Test
+    fun `reports a connection dropped after the request as NETWORK`() {
+        // A raw server that reads each request and closes the connection without a response. It keeps accepting
+        // because the JDK client retries an idempotent request once on a new connection.
+        ServerSocket(0, 8, InetAddress.getLoopbackAddress()).use { ss ->
+            val t = Thread {
+                while (!ss.isClosed) runCatching {
+                    ss.accept().use { sock ->
+                        val input = sock.getInputStream()
+                        var last = 0
+                        while (true) {
+                            val b = input.read()
+                            if (b < 0) break
+                            last = (last shl 8) or b
+                            if (last == 0x0D0A0D0A) break // end of the request head
+                        }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            assertErr(load().err("fetch_title", "http://127.0.0.1:${ss.localPort}/"), Category.HOST, code = HttpErrorCode.NETWORK)
+        }
+    }
+
+    private fun Wloop.request(method: String, url: String, headers: List<Pair<String, String>> = emptyList(), body: String? = null, manual: Boolean = false) =
+        c("request", method, url, headers, body, manual)
+
+    private fun to(status: Int, target: String) = "$base/redirect?status=$status&to=${URLEncoder.encode(target, Charsets.UTF_8)}"
+
+    @Test
+    fun `redirects - follows, keeping credentials on the same origin`() {
+        assertEquals(listOf(200u, "", "GET auth=a cookie=- type=- body="), load().request("GET", to(302, "/inspect"), listOf("authorization" to "a")))
+    }
+
+    @Test
+    fun `redirects - 303 turns a POST into a body-less GET`() {
+        val r = load().request("POST", to(303, "/inspect"), listOf("content-type" to "text/plain"), "hi")
+        assertEquals(listOf(200u, "", "GET auth=- cookie=- type=- body="), r)
+    }
+
+    @Test
+    fun `redirects - 307 keeps the method and body`() {
+        val r = load().request("POST", to(307, "/inspect"), listOf("content-type" to "text/plain"), "hi")
+        assertEquals(listOf(200u, "", "POST auth=- cookie=- type=text/plain body=hi"), r)
+    }
+
+    @Test
+    fun `redirects - drops credentials when the origin changes`() {
+        val r = load().request("GET", to(302, "$otherOrigin/inspect"), listOf("authorization" to "a", "cookie" to "c=1"))
+        assertEquals(listOf(200u, "", "GET auth=- cookie=- type=- body="), r)
+    }
+
+    @Test
+    fun `redirects - manual mode returns the 3xx response as is`() {
+        assertEquals(listOf(302u, "/inspect", "redirecting"), load().request("GET", to(302, "/inspect"), manual = true))
+    }
+
+    @Test
+    fun `redirects - every target is checked against the allowlist`() {
+        val w = load { allow = listOf("127.0.0.1") }
+        val e = w.err("request", "GET", to(302, "$otherOrigin/inspect"), emptyList<Pair<String, String>>(), null, false)
+        assertErr(e, Category.HOST, "not allowed: localhost", HttpErrorCode.DENIED)
+    }
+
+    @Test
+    fun `redirects - stops after 20`() {
+        val e = load().err("request", "GET", "$base/loop", emptyList<Pair<String, String>>(), null, false)
+        assertErr(e, Category.HOST, code = HttpErrorCode.TOO_MANY_REDIRECTS)
+    }
+
+    @Test
+    fun `rejects a custom client that follows redirects itself`() {
+        assertFailsWith<IllegalArgumentException> {
+            httpImports { client = java.net.http.HttpClient.newBuilder().followRedirects(java.net.http.HttpClient.Redirect.NORMAL).build() }
+        }
     }
 
     @Test

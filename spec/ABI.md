@@ -332,18 +332,38 @@ The Host module used by the Guest library `wloop-http`. All Hosts should impleme
 
 | import | Arguments | Result |
 |---|---|---|
-| `wloop_http.fetch` | `method: STRING`, `url: STRING`, `headers: LIST<LIST[STRING, STRING]>`, `body: BYTES or UNIT`, `timeout_ms: U32 or UNIT` | PROMISE_H → `LIST[status: U32, headers: LIST<LIST[STRING, STRING]>, body: BYTES]` |
+| `wloop_http.fetch` | `method: STRING`, `url: STRING`, `headers: LIST<LIST[STRING, STRING]>`, `body: BYTES or UNIT`, `timeout_ms: U32 or UNIT`, `redirect: STRING or UNIT` | PROMISE_H → `LIST[status: U32, headers: LIST<LIST[STRING, STRING]>, body: BYTES]` |
 
-- Redirects are followed. If `timeout_ms` is UNIT, the Host default is used.
+- If `timeout_ms` is UNIT, the Host default is used. The timeout covers the whole exchange, including redirects.
+- `redirect` is `"follow"` (UNIT means the same) or `"manual"`. Any other value is an INVALID_ARGUMENT error.
 - Failures resolve to an ERROR TV.
+
+**Redirects.** With `"manual"`, a 3xx response is returned as is (with its `location` header). With `"follow"`, the Host
+follows redirects itself rather than leaving them to its HTTP client, so that every hop gets the same checks:
+
+1. Only 301, 302, 303, 307 and 308 responses that carry a `Location` header are followed; any other response is returned.
+   At most 20 redirects are followed; one more is error code 6.
+2. `Location` is resolved against the current URL. The result is checked exactly like the original URL: a URL that is not
+   http/https is error code 1, and a host rejected by the Host policy is error code 2.
+3. A 303 (unless the method is HEAD), or a 301/302 for a POST, continues as GET without a body, and the request headers
+   `content-type`, `content-length`, `content-encoding`, `content-language` and `content-location` are dropped.
+   307/308 keep the method and body.
+4. When the redirect changes origin (scheme, host or port), the request headers `authorization`, `proxy-authorization`
+   and `cookie` are dropped.
 
 | Situation | category | code |
 |---|---|---|
-| invalid URL, scheme other than http/https | HOST | 1 |
-| rejected by Host policy (allowlist) | HOST | 2 |
-| connection/transfer failure | HOST | 3 |
+| invalid URL, scheme other than http/https (also for a redirect target) | HOST | 1 |
+| rejected by Host policy (allowlist; also for a redirect target) | HOST | 2 |
+| failure after a connection was established: the request may have been sent | HOST | 3 |
 | response body exceeds Host limit | HOST | 4 |
+| no connection could be established (DNS, connection refused or timed out, TLS handshake): the request was **not** sent | HOST | 5 |
+| more than 20 redirects | HOST | 6 |
 | timeout | TIMEOUT | 0 |
 | cancelled by Guest | CANCELLED | 0 |
 
 - 4xx/5xx HTTP status codes are not errors (they are returned as a response).
+- Code 5 is a guarantee that the request did not reach the server, so the Guest may retry it elsewhere even when it is not
+  idempotent. A Host reports code 5 only for failures it can positively attribute to connection setup and reports
+  anything ambiguous (for example a reset on a reused connection) as code 3. A timeout is always TIMEOUT, whichever phase
+  it hit.

@@ -14,8 +14,13 @@ const wl = await Wloop.instantiate(wasm, {
 ```
 
 Options: `allow` (host names, `*.` wildcards, or a predicate), `maxBodyBytes` (default 16 MiB), `defaultTimeoutMs`
-(default 30 s), `fetch` (custom implementation). Errors use category `HOST` with codes from `HttpErrorCode`.
-Cancelling the Guest task or hitting the timeout aborts the in-flight request.
+(default 30 s), `fetch` (custom implementation; it is always called with `redirect: "manual"`). Errors use category
+`HOST` with codes from `HttpErrorCode`; `CONNECT` (5) means the request was not sent. Cancelling the Guest task or
+hitting the timeout aborts the in-flight request.
+
+Redirects are followed by this module, not by `fetch`, so every hop is checked against `allow`, and credentials are
+dropped when the origin changes. A Guest can ask for `Redirect::Manual` to get the 3xx response itself
+(spec/ABI.md Appendix C).
 
 ## Development
 
