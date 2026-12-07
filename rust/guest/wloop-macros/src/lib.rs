@@ -202,6 +202,7 @@ fn expand_import(args: Args, block: ItemForeignMod) -> syn::Result<TokenStream2>
         let mut borrows = Vec::new();
         let mut raws = Vec::new();
         let mut raw_params = Vec::new();
+        let mut stub_params = Vec::new();
         for (i, input) in sig.inputs.iter().enumerate() {
             let FnArg::Typed(pt) = input else { unreachable!("foreign functions have no receiver") };
             let (pname, _) = arg_name(&pt.pat, i);
@@ -212,17 +213,32 @@ fn expand_import(args: Args, block: ItemForeignMod) -> syn::Result<TokenStream2>
             borrows.push(quote!(let #b = ::wloop::AsTv::as_tv(&#pname);));
             raws.push(quote!(#b.raw()));
             raw_params.push(quote!(#rp: i64));
+            let sp = format_ident!("_a{}", i);
+            stub_params.push(quote!(#sp: i64));
         }
 
         let raw_mod = format_ident!("__wloop_import_{}", ident);
+        let stub_msg = format!("wloop import `{module_str}.{import_name}` is only available on wasm32 targets");
         out.extend(quote! {
             #[doc(hidden)]
             #[allow(non_snake_case)]
+            #[cfg(target_arch = "wasm32")]
             mod #raw_mod {
                 #[link(wasm_import_module = #module_str)]
                 unsafe extern "C" {
                     #[link_name = #import_name]
                     pub fn call(#(#raw_params),*) -> i64;
+                }
+            }
+
+            // Native builds (e.g. `cargo test` on the host machine) have no Host to link against: the import
+            // panics when called instead of leaving an undefined symbol that breaks linking.
+            #[doc(hidden)]
+            #[allow(non_snake_case)]
+            #[cfg(not(target_arch = "wasm32"))]
+            mod #raw_mod {
+                pub unsafe fn call(#(#stub_params),*) -> i64 {
+                    panic!(#stub_msg)
                 }
             }
 
