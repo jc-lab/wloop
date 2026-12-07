@@ -86,6 +86,18 @@ A receiver that gets an undefined kind must treat it as a decoding error (`INVAL
   Senders may use the long form for lengths of 65535 or less (MAY). Receivers must accept both forms (MUST).
 - **Empty data:** if length is 0, `payload = 0` and `aux = 0`. Even with the OWNED flag there is no memory to free.
 - **Owned buffer rule:** an OWNED data buffer must be **a block allocated with exactly `(size = length, align = 1)`** (MUST). In the long form, an OWNED Slice descriptor is also a `(8, 4)` block.
+- **STRUCT in Host APIs:** at the ABI a STRUCT is a codec plus opaque bytes, and Hosts never re-encode those bytes. A Host's
+  decoded value must give access to the codec and the original bytes (MUST). Turning a known codec into native values
+  is up to the Host API (MAY), so it differs per language:
+
+  | Host | Decoded STRUCT | JSON STRUCT |
+  |---|---|---|
+  | Node | `WloopStruct { codec, data }` | parsed into a JS value automatically (`JSON.parse`) |
+  | Go | `wloop.Struct{Codec, Data}` | stays a `Struct`; `As[T]` / `CallAs[T]` / typed `Func` arguments unmarshal it |
+  | Kotlin | `WStruct(codec, data)` | stays a `WStruct` (the core has no JSON dependency); decode `data` yourself |
+
+  A library that wraps the same Guest in several languages should therefore treat STRUCT values as codec + bytes, or
+  ask the Host for native values only where the table above provides them.
 
 ### 2.4 LIST
 
