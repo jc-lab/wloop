@@ -97,6 +97,22 @@ class HttpTest {
         assertEquals("Hello wloop", load().c("fetch_title", "$base/page?name=Hello%20wloop"))
     }
 
+    // The builder form used in README.md, kotlin/README.md and docs/ARCHITECTURE.md: inside `Wloop.create { }`
+    // the member `imports { }` shadows the top-level builder, so it must return Imports.
+    @Test
+    fun `documented imports builder form compiles and works`() {
+        val w = Wloop.create(Wasm.bytes("http_fetch_guest.wasm")) {
+            compile = COMPILE
+            log = { _, _ -> }
+            imports = imports {
+                module("app") {
+                    function("greet") { name: String -> "hello, $name" }
+                }
+            } + httpImports { allow = listOf("127.0.0.1") }
+        }
+        w.use { assertEquals("Hello wloop", it.c("fetch_title", "$base/page?name=Hello%20wloop")) }
+    }
+
     @Test
     fun `fetches many pages concurrently, keeping order`() {
         val w = load()

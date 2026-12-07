@@ -58,8 +58,15 @@ class WloopConfig {
     /** User imports. */
     var imports: Imports = Imports()
 
-    fun imports(block: Imports.() -> Unit) {
+    /**
+     * Adds the imports declared in [block] to [imports] and returns the merged result.
+     *
+     * Inside `Wloop.create { }` this member shadows the top-level `imports { }` builder, so it returns
+     * [Imports] to keep `imports = imports { ... } + httpImports { ... }` working.
+     */
+    fun imports(block: Imports.() -> Unit): Imports {
         imports = imports + Imports().apply(block)
+        return imports
     }
 }
 
