@@ -59,6 +59,28 @@ class WloopConfig {
     var imports: Imports = Imports()
 
     /**
+     * Imports handed to Chicory as they are, outside the TV ABI. A Chicory host function receives the calling
+     * `Instance` (for memory access) and raw wasm values. Use them for imports a guest's C code declares itself, e.g.
+     * rquickjs' `env.__rquickjs_host_now_us() -> f64` on wasm32-unknown-unknown.
+     *
+     * A module named here is supplied entirely by [rawImports] and replaces any module of the same name in
+     * [imports]; supplying `wasi_snapshot_preview1` here implements WASI yourself (leave [wasi] null then). The
+     * runtime module `wloop` cannot be replaced. Signatures are checked when the guest is instantiated.
+     */
+    var rawImports: List<ChicoryHostFunction> = emptyList()
+
+    /**
+     * Turns on the built-in WASI preview 1 for guests that import `wasi_snapshot_preview1` (wasm32-wasip1). null
+     * leaves it off, and such a guest then fails with NOT_FOUND. See [WasiConfig] and [wasi].
+     */
+    var wasi: WasiConfig? = null
+
+    /** Turns on WASI with the settings in [block] (`wasi { }` for the defaults). */
+    fun wasi(block: WasiConfig.() -> Unit = {}) {
+        wasi = WasiConfig().apply(block)
+    }
+
+    /**
      * Adds the imports declared in [block] to [imports] and returns the merged result.
      *
      * Inside `Wloop.create { }` this member shadows the top-level `imports { }` builder, so it returns
@@ -88,6 +110,10 @@ class WloopModule(wasm: ByteArray, val config: WloopConfig = WloopConfig()) {
     }
     internal val machineFactory: ((Instance) -> Machine)?
     internal val imports: List<Pair<FunctionImport, FunctionType>>
+    internal val rawImports: Map<String, Map<String, ChicoryHostFunction>> =
+        config.rawImports.groupBy { it.module() }.mapValues { (_, fs) -> fs.associateBy { it.name() } }
+    internal val usesWasi: Boolean
+    internal val hasInitialize: Boolean
     private val exports = LinkedHashMap<String, Int>()
 
     init {
@@ -119,11 +145,31 @@ class WloopModule(wasm: ByteArray, val config: WloopConfig = WloopConfig()) {
             throw WloopException.notFound("guest does not export ${missingExports.joinToString()} (is it built with the wloop crate?)")
         }
         if (!hasMemory) throw WloopException.notFound("guest does not export \"memory\"")
+        if ("_start" in names) {
+            throw WloopException.invalidArgument("guest exports _start: WASI command modules are not supported, build a reactor (crate-type cdylib)")
+        }
+        if ("wloop" in rawImports) throw WloopException.invalidArgument("rawImports cannot replace the runtime module \"wloop\"")
+        config.wasi?.let { w ->
+            if (WASI_MODULE in rawImports) throw WloopException.invalidArgument("set either wasi or rawImports for $WASI_MODULE, not both")
+            w.validate()
+        }
+        hasInitialize = "_initialize" in names
 
         val missing = ArrayList<String>()
+        var wasi = false
         for ((imp, ft) in imports) {
             val (mod, name) = imp.module() to imp.name()
-            if (mod == "wloop") {
+            val raw = rawImports[mod]
+            if (raw != null) {
+                if (name !in raw) missing += "$mod.$name (rawImports)"
+            } else if (mod == WASI_MODULE) {
+                if (config.wasi == null) {
+                    if (!wasi) missing += "$mod.* (WASI is off: set wasi)"
+                } else if (name !in WASI_FUNCTIONS) {
+                    missing += "$mod.$name (not in WASI preview 1)"
+                }
+                wasi = true
+            } else if (mod == "wloop") {
                 if (name !in CORE_IMPORTS) missing += "wloop.$name (unsupported runtime import; newer ABI?)"
             } else if (config.imports.lookup(mod, name) == null) {
                 missing += "$mod.$name"
@@ -132,6 +178,7 @@ class WloopModule(wasm: ByteArray, val config: WloopConfig = WloopConfig()) {
             }
         }
         if (missing.isNotEmpty()) throw WloopException.notFound("missing imports: ${missing.sorted().joinToString()}")
+        usesWasi = wasi
 
         machineFactory = if (config.compile) MachineFactoryCompiler.compile(module)::apply else null
     }
@@ -176,6 +223,9 @@ class Wloop internal constructor(val module: WloopModule) : AutoCloseable {
     private val pages: PageManager
     private val core = HashMap<String, ExportFunction>()
     private val exports = HashMap<String, ExportFunction>()
+    private val stdout = LogLineStream(LogLevel.INFO, config.log)
+    private val stderr = LogLineStream(LogLevel.WARN, config.log)
+    private val wasi = if (module.usesWasi) newWasi(config.wasi!!, stdout, stderr) else null
 
     @Volatile private var loopThread: Thread = Thread.currentThread()
     @Volatile private var inGuest = false
@@ -215,9 +265,19 @@ class Wloop internal constructor(val module: WloopModule) : AutoCloseable {
 
     init {
         val iv = ImportValues.builder()
+        val wasiFunctions = wasi?.toHostFunctions()?.associateBy { it.name() }.orEmpty()
         for ((imp, ft) in module.imports) {
             val mod = imp.module()
             val name = imp.name()
+            val raw = module.rawImports[mod]
+            if (raw != null) {
+                iv.addFunction(raw.getValue(name))
+                continue
+            }
+            if (mod == WASI_MODULE) {
+                iv.addFunction(wasiFunctions.getValue(name))
+                continue
+            }
             val handle: (LongArray) -> LongArray? = if (mod == "wloop") {
                 { args -> coreImport(name, args) }
             } else {
@@ -256,6 +316,8 @@ class Wloop internal constructor(val module: WloopModule) : AutoCloseable {
         }
 
         // During instantiation there is no loop yet: this thread runs the Guest.
+        // Reactor initialization (spec 4.1): static constructors, e.g. wasi-libc's, run before anything else.
+        if (module.hasInitialize) guestCall(instance.export("_initialize"))
         val abi = guestCall("wloop_abi_version").toInt()
         if (abi != ABI_VERSION) throw WloopException.notFound("guest ABI version $abi is not supported (host: $ABI_VERSION)")
         takeResult(Tv(guestCall("wloop_init")))
@@ -339,6 +401,9 @@ class Wloop internal constructor(val module: WloopModule) : AutoCloseable {
         }
         if (Thread.currentThread() !== loopThread) done.join()
         scope.cancel()
+        stdout.drain()
+        stderr.drain()
+        wasi?.close()
     }
 
     // -----------------------------------------------------------------------
@@ -607,6 +672,7 @@ class Wloop internal constructor(val module: WloopModule) : AutoCloseable {
         val msg = when {
             abortMessage != null -> "guest panicked: $abortMessage"
             page != null -> "guest violated the page protocol: ${page.message}"
+            procExitMessage(cause) != null -> procExitMessage(cause)!!
             else -> "guest trapped: ${cause.message ?: cause.javaClass.simpleName}"
         }
         val err = WloopException.trap(msg, cause)

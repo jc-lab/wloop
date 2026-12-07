@@ -12,6 +12,7 @@ import (
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 )
 
 // HostCall describes a Host function call.
@@ -81,6 +82,19 @@ type Config struct {
 	DisableDeadlockDetection bool
 	// RuntimeConfig is the wazero configuration (default: wazero.NewRuntimeConfig()).
 	RuntimeConfig wazero.RuntimeConfig
+	// RawImports are imports handed to wazero as they are, outside the TV ABI: { module: { function: Go func } }.
+	// Each value goes to wazero's HostFunctionBuilder.WithFunc, so it is any Go func whose parameters and results
+	// are wasm values (uint32, int32, uint64, int64, float32, float64), optionally taking a context.Context and an
+	// api.Module (for memory access) first. Use them for imports a guest's C code declares itself, for example
+	// rquickjs' env.__rquickjs_host_now_us() -> f64 on wasm32-unknown-unknown.
+	//
+	// A module named here is supplied entirely by RawImports and replaces any module of the same name in Imports;
+	// supplying wasi_snapshot_preview1 here implements WASI yourself (leave WASI nil then). The runtime module
+	// "wloop" cannot be replaced. Signatures are checked when the guest is instantiated.
+	RawImports map[string]map[string]any
+	// WASI turns on the built-in WASI preview 1 for guests that import wasi_snapshot_preview1 (wasm32-wasip1).
+	// nil leaves it off, and such a guest then fails with NOT_FOUND. See WASIConfig.
+	WASI *WASIConfig
 }
 
 func defaultLog(level LogLevel, msg string) { log.Printf("[wloop:%s] %s", level, msg) }
@@ -142,6 +156,20 @@ func (m *Module) setup(ctx context.Context, wasm []byte) error {
 	if _, ok := compiled.ExportedMemories()["memory"]; !ok {
 		return NewError(CategoryNotFound, 0, `guest does not export "memory"`)
 	}
+	if _, ok := ex["_start"]; ok {
+		return NewError(CategoryInvalidArgument, 0, "guest exports _start: WASI command modules are not supported, build a reactor (crate-type cdylib)")
+	}
+	if _, ok := m.cfg.RawImports["wloop"]; ok {
+		return NewError(CategoryInvalidArgument, 0, `RawImports cannot replace the runtime module "wloop"`)
+	}
+	if _, ok := m.cfg.RawImports[wasiModule]; ok && m.cfg.WASI != nil {
+		return invalidArg("set either WASI or RawImports[%q], not both", wasiModule)
+	}
+	if m.cfg.WASI != nil {
+		if err := m.cfg.WASI.validate(); err != nil {
+			return err
+		}
+	}
 	for name, def := range ex {
 		if strings.HasPrefix(name, "wloop_") || !allI64(def) {
 			continue
@@ -158,6 +186,30 @@ func (m *Module) setup(ctx context.Context, wasm []byte) error {
 	missing = nil
 	for mod, defs := range byModule {
 		b := m.runtime.NewHostModuleBuilder(mod)
+		if raw, ok := m.cfg.RawImports[mod]; ok {
+			for _, def := range defs {
+				_, name, _ := def.Import()
+				if fn := raw[name]; fn != nil {
+					b.NewFunctionBuilder().WithFunc(fn).Export(name)
+				} else {
+					missing = append(missing, mod+"."+name+" (RawImports)")
+				}
+			}
+			if len(missing) == 0 {
+				if _, err := b.Instantiate(ctx); err != nil {
+					return invalidArg("RawImports[%q]: %v", mod, err)
+				}
+			}
+			continue
+		}
+		if mod == wasiModule {
+			if m.cfg.WASI == nil {
+				missing = append(missing, wasiModule+".* (WASI is off: set Config.WASI)")
+			} else if _, err := wasi_snapshot_preview1.Instantiate(ctx, m.runtime); err != nil {
+				return err
+			}
+			continue
+		}
 		for _, def := range defs {
 			_, name, _ := def.Import()
 			if mod == "wloop" {

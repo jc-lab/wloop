@@ -426,7 +426,7 @@ sequenceDiagram
 
 ### 11.1 Guest: Rust
 
-- Target: `wasm32-unknown-unknown` (no WASI required; `wasm32-wasip1` compatible if needed)
+- Target: `wasm32-unknown-unknown` (no WASI required). Guests that link C code may target `wasm32-wasip1`, where the Hosts fill WASI when it is turned on, or use raw imports for a custom OS layer (spec Appendix E)
 - Crate layout: `wloop` (runtime, executor, TV codec), `wloop-alloc`, `wloop-macros` (`#[wloop::export]`, `#[wloop::import]`), `wloop-http` (example extension)
 - Usage example:
 
@@ -543,7 +543,8 @@ wloop/
 │   │   ├── wloop-macros/       # #[wloop::export], #[wloop::import]
 │   │   ├── wloop-http/         # async HTTP client (Host module wloop_http)
 │   │   └── wloop-std/          # secure random bytes, wall clock, getrandom backend (Host module wloop_std)
-│   └── conformance/            # test guest on which every host must produce the same results
+│   ├── conformance/            # test guest on which every host must produce the same results
+│   └── conformance-js/         # QuickJS guest: wasm32-wasip1 (Host WASI) and wasm32-unknown-unknown (raw imports)
 ├── js/
 │   ├── host/                   # TypeScript, npm package @wloop/host
 │   └── http/                   # npm package @wloop/host-http (wloop_http Host module)

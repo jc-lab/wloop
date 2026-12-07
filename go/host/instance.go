@@ -34,6 +34,8 @@ type Instance struct {
 	core       map[string]*guestFn
 	exports    map[string]*guestFn
 	start      time.Time
+	stdout     *logWriter // WASI fd 1
+	stderr     *logWriter // WASI fd 2
 
 	q         eventQueue
 	done      chan struct{}
@@ -104,10 +106,13 @@ func (m *Module) Instantiate(ctx context.Context) (*Instance, error) {
 	}
 	i.q.init()
 	i.ctx, i.cancelCtx = context.WithCancel(context.WithValue(context.Background(), instKey{}, i))
+	i.stdout = &logWriter{level: 2, log: m.cfg.Log} // info
+	i.stderr = &logWriter{level: 3, log: m.cfg.Log} // warn
 
 	// There is no loop yet during instantiation: this goroutine runs the Guest.
 	i.loopGID.Store(goid())
-	mod, err := m.runtime.InstantiateModule(i.ctx, m.compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions())
+	mc := wasiModuleConfig(wazero.NewModuleConfig().WithName("").WithStartFunctions(), m.cfg.WASI, i.stdout, i.stderr)
+	mod, err := m.runtime.InstantiateModule(i.ctx, m.compiled, mc)
 	if err != nil {
 		i.cancelCtx()
 		return nil, &Error{Category: CategoryTrap, Message: "instantiate: " + err.Error(), Cause: err}
@@ -129,6 +134,13 @@ func (m *Module) Instantiate(ctx context.Context) (*Instance, error) {
 		return fail(invalidArg("%v", err))
 	}
 	stack := []uint64{0, 0, 0}
+	// Reactor initialization (spec 4.1): static constructors, e.g. wasi-libc's, run before anything else.
+	if f := mod.ExportedFunction("_initialize"); f != nil {
+		i.core["_initialize"] = &guestFn{name: "_initialize", f: f, mod: mod}
+		if err := i.guestCall("_initialize", stack); err != nil {
+			return fail(err)
+		}
+	}
 	if err := i.guestCall("wloop_abi_version", stack); err != nil {
 		return fail(err)
 	}
@@ -225,6 +237,8 @@ func (i *Instance) Close(ctx context.Context) error {
 		i.q.close()
 		<-i.done
 		i.cancelCtx()
+		i.stdout.flush()
+		i.stderr.flush()
 		err = i.mod.Close(ctx)
 		if i.ownsModule {
 			err = errors.Join(err, i.module.Close(ctx))
@@ -615,6 +629,8 @@ func (i *Instance) poison(cause error) *Error {
 		msg = "guest panicked: " + *i.abortMessage
 	case errors.As(cause, &pe):
 		msg = "guest violated the page protocol: " + pe.Error()
+	case procExitMessage(cause) != "":
+		msg = procExitMessage(cause)
 	default:
 		msg = "guest trapped: " + firstLine(cause.Error())
 	}

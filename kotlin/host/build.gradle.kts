@@ -16,6 +16,8 @@ dependencies {
     api("com.dylibso.chicory:runtime:$chicory")
     api("com.dylibso.chicory:wasm:$chicory")
     implementation("com.dylibso.chicory:compiler:$chicory")
+    // WASI preview 1 for wasm32-wasip1 guests (spec/ABI.md Appendix E)
+    api("com.dylibso.chicory:wasi:$chicory")
     api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     testImplementation(kotlin("test"))
 }

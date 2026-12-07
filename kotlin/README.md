@@ -41,6 +41,27 @@ wl.use {
 
 `stdImports()` adds the optional `wloop_std` module (secure random bytes and wall-clock time for guests that use the Rust crate `wloop-std`; spec Appendix D): `imports = stdImports() + imports { ... }`.
 
+Guests with C code (spec Appendix E):
+
+- A `wasm32-wasip1` guest needs `wasi { }`; without it, loading fails with `NOT_FOUND`. The Host then gives each instance Chicory's `WasiPreview1` with the `args`, `env` and `stdin` you set (default: none), stdout/stderr to your streams or as lines to `log` (INFO/WARN), and no files. `configure` adjusts the Chicory `WasiOptions.Builder` for anything else, such as a directory. `proc_exit` ends the instance as a `TRAP`. The Host calls the guest's `_initialize` before anything else.
+
+  ```kotlin
+  wasi { // wasi() for the defaults
+      args = listOf("app")
+      env = mapOf("LANG" to "C")
+      configure = { withDirectory("/data", Path.of("data")) }
+  }
+  ```
+- `rawImports` takes Chicory `HostFunction`s as they are, outside the TV ABI. A module named there replaces any TV import of that name; supplying `wasi_snapshot_preview1` implements WASI yourself (leave `wasi` unset then). For example, Chicory's own `WasiPreview1` with options of your choice: `rawImports = WasiPreview1.builder().withOptions(...).build().toHostFunctions().toList()`. Another example:
+
+  ```kotlin
+  rawImports = listOf(
+      HostFunction("env", "__rquickjs_host_now_us", FunctionType.of(listOf(), listOf(ValType.F64))) { _, _ ->
+          longArrayOf(java.lang.Double.doubleToRawLongBits(System.currentTimeMillis() * 1000.0))
+      },
+  )
+  ```
+
 ## Value conversion
 
 | TV | Kotlin (decoded) | Kotlin → TV (encoding) |

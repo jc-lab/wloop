@@ -170,6 +170,7 @@ Receivers must accept the value in the cases below even if the kind differs from
 | Object allocator | **Guest** | bytes (size class slab / large run) |
 
 - The Guest must not execute `memory.grow` directly (MUST NOT). All pages are obtained via `wloop.page_alloc`.
+  Exception: C code linked into the Guest (Appendix E) may grow memory through its own libc `malloc` (`sbrk`).
 - The Guest language's default allocator must also use the wloop object allocator (MUST). (Rust: `#[global_allocator]`)
 
 ### 3.2 Host page manager
@@ -182,6 +183,9 @@ Receivers must accept the value in the cases below even if the kind differs from
   4. Return `0` if `maxPages` would be exceeded or grow fails.
 - `page_free(addr, n)`: must be **exactly the same** `(addr, n)` as an allocated run. Otherwise (double free, partial free, out of range) the Host must trap the Guest (MUST). A freed run is merged with adjacent free runs.
 - wasm memory never shrinks. Freed pages are only reused.
+- The page manager owns only the pages it grew itself. It must read `memory.size` afresh before every grow and must not
+  treat pages it did not hand out as free (MUST), so that memory grown by linked C code (3.1) is never handed out
+  twice. `maxPages` limits only `page_alloc`; bound the whole memory with the runtime's own limit if needed.
 - The Host should provide statistics (`basePages`, `committedPages`, `allocatedPages`, `freePages`, `growCount`, `highWater`) (SHOULD).
 
 ### 3.3 Guest object allocator (reference implementation: Rust `wloop::alloc`)
@@ -208,6 +212,7 @@ Reference implementation overview:
 | Name | Signature | Phase | Description |
 |---|---|---|---|
 | `memory` | memory | P1 | linear memory |
+| `_initialize` | `()` | P1 | optional. Reactor initialization: runs static constructors (e.g. wasi-libc's). If exported, the Host calls it exactly once, right after instantiation and before `wloop_abi_version` (MUST). The Rust `wloop` crate defines it (Appendix E) |
 | `wloop_abi_version` | `() -> i32` | P1 | returns `1` |
 | `wloop_init` | `() -> i64` | P1 | runtime initialization. UNIT or ERROR TV. The Host must call it exactly once, before any other export (MUST) |
 | `wloop_alloc` | `(size: i32, align: i32) -> i32` | P1 | 3.3 |
@@ -220,6 +225,7 @@ Reference implementation overview:
 | `wloop_promise_release` | `(promise: i64)` | P2 | releases a Guest promise whose result the Host has taken |
 | user functions | `(i64 × n) -> i64`, `0 ≤ n ≤ 16` | P1 | names must not start with `wloop_` (MUST NOT) |
 
+- A Guest that exports `_start` (a WASI command module) is rejected with `INVALID_ARGUMENT` (MUST).
 - The Host determines arity from the export's wasm signature. If the argument count differs, the Host must fail with `INVALID_ARGUMENT` before calling (MUST).
 - OWNED arguments received by a user function are freed by the Guest. If the returned TV is OWNED, the Host must free it with `wloop_free_tv` after reading it (MUST).
 
@@ -297,6 +303,8 @@ When starting a PROMISE_H operation, the Host should also create a cancellation 
 | `now` | `() -> i64` | P2 | monotonic clock (ms), a raw `i64`, not an I64 TV |
 
 User imports use a different module name. Their signature is `(i64 × n) -> i64`, and if the Host function fails it returns an ERROR TV with category `HOST`.
+Two kinds of imports are not TV functions: `wasi_snapshot_preview1`, and raw imports supplied by the Host application
+(Appendix E).
 
 ---
 
@@ -401,3 +409,62 @@ synchronous.
   `wloop-std` requests at most 64 KiB per call.
 - `wloop-std` also provides getrandom's custom backend (`register_getrandom!`), so that `getrandom` 0.3/0.4 (and the
   crates built on it) draw from `random_bytes`.
+
+---
+
+## Appendix E. Guests with C code: WASI and raw imports
+
+A Guest may link C code (e.g. QuickJS through `rquickjs`). Such code needs an OS layer, which a Host application can
+supply in two ways, both opt-in: the Host's built-in WASI (E.2) or raw imports (E.3). A Guest that imports neither is
+unaffected.
+
+### E.1 Reactor initialization
+
+C code may have static constructors, run by wasm-ld's `__wasm_call_ctors`. A module that has constructors but no
+`_initialize` export is treated by wasm-ld as a command: every export is wrapped so that the constructors run again on
+each call. A Guest therefore exports `_initialize` (call `__wasm_call_ctors` once; trap if called twice), and the Host
+calls it before `wloop_abi_version` (chapter 4). From rustc 1.100, a WASI `cdylib` gets it from wasi-libc's
+`crt1-reactor.o`; for wasm32-unknown-unknown, and for WASI with older rustc, the Rust `wloop` crate defines it.
+
+### E.2 `wasm32-wasip1`: Host-provided WASI
+
+A Guest built for `wasm32-wasip1` links wasi-libc and imports `wasi_snapshot_preview1`. The Host fills that module
+only when the Host application turns WASI on (Go: `Config.WASI`; Node: `wasi`; Kotlin: `WloopConfig.wasi`). Otherwise
+the Guest fails to load with `NOT_FOUND` ("WASI is off"), unless the module is supplied as raw imports (E.3). Setting
+both is `INVALID_ARGUMENT`.
+
+The settings are the arguments, the environment, the stdin bytes and the stdout/stderr destinations, plus a
+Host-specific hook for the rest (Go: `Configure` on the wazero `ModuleConfig`; Kotlin: `configure` on the Chicory
+`WasiOptions.Builder`; Node: `overrides`, which replaces or adds individual functions). With no settings, an
+instance gets:
+
+| Function(s) | Behavior |
+|---|---|
+| `args_*`, `environ_*` | the configured arguments and environment; empty by default. NUL in either, or `=` in a variable name, is `INVALID_ARGUMENT` |
+| `clock_time_get`, `clock_res_get` | realtime: wall clock; monotonic (and the CPU-time clocks): a monotonic clock |
+| `random_get` | a cryptographically secure generator |
+| `fd_write` on fd 1 / 2 | the configured destination, or by default each `\n`-terminated line goes to the Host log at `info` (stdout) / `warn` (stderr). A partial line waits for its newline (at most 64 KiB) and is flushed when the instance closes |
+| `fd_read` on fd 0 | the configured stdin bytes, read from the start by each instance; end of file by default |
+| other fds, `fd_prestat_get`, `path_*` | `EBADF` (no files; no preopens). Go and Kotlin can mount directories through the hook |
+| `proc_exit(code)` | ends the call as `TRAP` ("guest called proc_exit(code)") and poisons the instance |
+| `poll_oneoff`, `sched_yield` | clock subscriptions sleep; stdio is always ready |
+
+- The functions operate on the Guest's exported `memory`, the same memory the TV ABI uses. wasi-libc's `malloc` and
+  the wloop allocator share it (3.1, 3.2).
+- Implementations: Go uses wazero's `wasi_snapshot_preview1`, Kotlin uses Chicory's `WasiPreview1`, and Node uses a
+  small JS implementation of the subset above (other functions return `ENOSYS` unless `overrides` supplies them),
+  which also runs in browsers.
+
+### E.3 Raw imports
+
+A Host application may supply imports that bypass the TV ABI, with whatever wasm signature the Guest declares (Go:
+`Config.RawImports`; Node: `rawImports`; Kotlin: `WloopConfig.rawImports`). For example, `rquickjs` built for
+`wasm32-unknown-unknown` replaces the libc OS layer with its own shim, whose only import is
+`env.__rquickjs_host_now_us() -> f64` (microseconds since the Unix epoch).
+
+- A module named in the raw imports is supplied entirely by them, in place of user TV imports of the same name.
+  Supplying `wasi_snapshot_preview1` this way implements WASI entirely yourself; it cannot be combined with the
+  built-in WASI (E.2). A missing function is reported like any missing
+  import, with the suffix `(rawImports)`.
+- The runtime module `wloop` cannot be supplied this way (`INVALID_ARGUMENT`).
+- Signatures are checked by the wasm runtime when the Guest is instantiated.

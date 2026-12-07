@@ -7,6 +7,7 @@ import { decode, encode, encodeHostError, errorInline, type GuestMemory } from "
 import { WloopError } from "./errors.ts";
 import { PageError, PageManager, type PageStats } from "./page-manager.ts";
 import { ABI_VERSION, Category, Kind, PAGE, fromRaw, isOwned, makeTv, splitTv } from "./tv.ts";
+import { WASI_MODULE, WasiExit, validateWasiOptions, wasiImports, type WasiOptions } from "./wasi.ts";
 
 /** Host function call info. Passed as the last argument to user Host functions. */
 export interface HostCallContext {
@@ -39,6 +40,28 @@ export interface WloopOptions {
    * Turn off if an export is designed to be woken only by another export call.
    */
   detectDeadlock?: boolean;
+  /**
+   * Imports handed to WebAssembly as they are, outside the TV ABI: `{ module: { name: function | global | ... } }`,
+   * or a function that builds them from a {@link RawImportEnv} (for functions that read or write guest memory).
+   * Use them for imports a guest's C code declares itself, e.g. rquickjs' `env.__rquickjs_host_now_us() -> f64`
+   * on wasm32-unknown-unknown.
+   *
+   * A module named here is supplied entirely by `rawImports` and replaces any module of the same name in `imports`;
+   * supplying `wasi_snapshot_preview1` here implements WASI yourself (leave `wasi` unset then). The runtime module
+   * `wloop` cannot be replaced.
+   */
+  rawImports?: WebAssembly.Imports | ((env: RawImportEnv) => WebAssembly.Imports);
+  /**
+   * Turns on the built-in WASI preview 1 for guests that import `wasi_snapshot_preview1` (wasm32-wasip1); `{}` gives
+   * the defaults. Unset, WASI is off and such a guest fails with NOT_FOUND.
+   */
+  wasi?: WasiOptions;
+}
+
+/** Passed to a `rawImports` builder. */
+export interface RawImportEnv {
+  /** The guest's exported memory. Available once instantiation has created it (not while imports are being built). */
+  readonly memory: WebAssembly.Memory;
 }
 
 export interface InvokeOptions {
@@ -474,11 +497,14 @@ export class Wloop {
       { maxPages: this.#options.maxPages },
     );
 
+    // Reactor initialization (spec 4.1): static constructors, e.g. wasi-libc's, run before anything else.
+    if (typeof ex._initialize === "function") this.#guestCall(ex._initialize as () => void);
+
     const abi = this.#core.wloop_abi_version();
     if (abi !== ABI_VERSION) throw new WloopError(Category.NOT_FOUND, 0, `guest ABI version ${abi} is not supported (host: ${ABI_VERSION})`);
 
     for (const [name, v] of Object.entries(ex)) {
-      if (typeof v === "function" && !name.startsWith("wloop_")) {
+      if (typeof v === "function" && !name.startsWith("wloop_") && name !== "_initialize") {
         this.#userExports.set(name, v as (...args: bigint[]) => bigint);
       }
     }
@@ -518,10 +544,43 @@ export class Wloop {
       now: () => BigInt(Math.floor(performance.now())),
     };
 
-    const imports: Record<string, Record<string, Function>> = { wloop: {} };
+    if (WebAssembly.Module.exports(this.module).some((e) => e.name === "_start")) {
+      throw WloopError.invalidArgument("guest exports _start: WASI command modules are not supported, build a reactor (crate-type cdylib)");
+    }
+    const self = this;
+    const memoryEnv = (what: string): RawImportEnv => ({
+      get memory() {
+        if (!self.#memory) throw WloopError.invalidArgument(`${what}: guest memory is not available yet`);
+        return self.#memory;
+      },
+    });
+    const rawOpt = this.#options.rawImports;
+    const raw = (typeof rawOpt === "function" ? rawOpt(memoryEnv("rawImports")) : rawOpt) ?? {};
+    if (Object.hasOwn(raw, "wloop")) throw WloopError.invalidArgument('rawImports cannot replace the runtime module "wloop"');
+    const wasi = this.#options.wasi;
+    if (wasi) {
+      if (Object.hasOwn(raw, WASI_MODULE)) throw WloopError.invalidArgument(`set either wasi or rawImports.${WASI_MODULE}, not both`);
+      validateWasiOptions(wasi);
+    }
+
+    const imports: Record<string, Record<string, unknown>> = { wloop: {} };
     const missing: string[] = [];
+    const wasiNames: string[] = [];
     for (const d of WebAssembly.Module.imports(this.module)) {
+      if (Object.hasOwn(raw, d.module)) {
+        const v = (raw[d.module] as Record<string, unknown>)[d.name];
+        if (v === undefined) missing.push(`${d.module}.${d.name} (rawImports)`);
+        else (imports[d.module] ??= {})[d.name] = v;
+        continue;
+      }
       if (d.kind !== "function") continue;
+      if (d.module === WASI_MODULE) {
+        if (!wasi) {
+          if (!wasiNames.length) missing.push(`${WASI_MODULE}.* (WASI is off: set the wasi option)`);
+        }
+        wasiNames.push(d.name);
+        continue;
+      }
       if (d.module === "wloop") {
         const f = core[d.name];
         if (!f) missing.push(`wloop.${d.name} (unsupported runtime import; newer ABI?)`);
@@ -536,7 +595,20 @@ export class Wloop {
       (imports[d.module] ??= {})[d.name] = this.#wrapImport(d.module, d.name, impl);
     }
     if (missing.length) throw WloopError.notFound(`missing imports: ${missing.join(", ")}`);
-    return imports;
+    if (wasi && wasiNames.length) {
+      const log = this.#options.log ?? defaultLog;
+      imports[WASI_MODULE] = wasiImports(
+        wasiNames,
+        {
+          view: () => this.#refresh().view,
+          bytes: () => this.#refresh().bytes,
+          line: (fd, text) => log(fd === 1 ? 2 : 3, text),
+        },
+        wasi,
+        wasi.overrides?.(memoryEnv("wasi.overrides")),
+      );
+    }
+    return imports as WebAssembly.Imports;
   }
 
   /** Wraps a user Host function in the TV ABI. This function never throws unless the Guest trapped. */
@@ -622,6 +694,7 @@ export class Wloop {
     let msg: string;
     if (this.#abortMessage !== undefined) msg = `guest panicked: ${this.#abortMessage}`;
     else if (e instanceof PageError) msg = `guest violated the page protocol: ${e.message}`;
+    else if (e instanceof WasiExit) msg = e.message;
     else if (e instanceof WebAssembly.RuntimeError) msg = `guest trapped: ${e.message}`;
     else msg = `guest failed: ${e instanceof Error ? e.message : String(e)}`;
     const err = WloopError.trap(msg, e);

@@ -274,4 +274,20 @@ class HttpTest {
         assertErr(w.err("fetch_title", "$base/big?n=3000000"), Category.GUEST, "no <title>", 404)
         assertEquals(Pending(0, 0), w.pending())
     }
+
+    /** One wasm32-wasip1 guest that uses WASI (QuickJS on wasi-libc), wloop_std and wloop_http together (spec Appendix E). */
+    @Test
+    fun `wasip1 guest fetches with wloop_http and evaluates the body with QuickJS`() {
+        val f = java.io.File("../../target/wasm32-wasip1/release/wloop_conformance_js.wasm")
+        if (!f.exists()) kotlin.test.fail("${f.absolutePath} not found (build rust/conformance-js first, see README.md)")
+        Wloop.create(f.readBytes()) {
+            compile = COMPILE
+            imports = kr.jclab.wloop.stdImports() + httpImports()
+            wasi()
+        }.use { w ->
+            val script = """body.match(/<title>\s*(.*?)\s*<\/title>/)[1] + ":" + wloop.randomBytes(4).length + ":" + (Date.now() > 0)"""
+            assertEquals("\"Hello:4:true\"", w.c("js_eval_fetch", "$base/page?name=Hello", script))
+            assertErr(w.err("js_eval_fetch", "$base/missing", "body"), Category.GUEST, "HTTP 404")
+        }
+    }
 }

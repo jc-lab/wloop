@@ -39,6 +39,33 @@ s, err := wloop.CallAs[string](ctx, inst, "greet_via_host", "go")
 
 `wloop.StdImports()` adds the optional `wloop_std` module (secure random bytes and wall-clock time for guests that use the Rust crate `wloop-std`; spec Appendix D): `myImports.Merge(wloop.StdImports())`.
 
+Guests with C code (spec Appendix E):
+
+- A `wasm32-wasip1` guest needs `Config.WASI`; without it, loading fails with `NOT_FOUND`. The Host then gives each instance wazero's `wasi_snapshot_preview1` with the `Args`, `Env` and `Stdin` you set (default: none), stdout/stderr to your writers or as lines to `Config.Log` (info/warn), and no files. `Configure` adjusts the wazero `ModuleConfig` for anything else, such as mounting a directory. `proc_exit` ends the instance as a `TRAP`. The Host calls the guest's `_initialize` before anything else.
+
+  ```go
+  wloop.Config{
+      Imports: wloop.StdImports(),
+      WASI: &wloop.WASIConfig{ // &wloop.WASIConfig{} for the defaults
+          Args: []string{"app"},
+          Env:  map[string]string{"LANG": "C"},
+          Configure: func(c wazero.ModuleConfig) wazero.ModuleConfig {
+              return c.WithFSConfig(wazero.NewFSConfig().WithReadOnlyDirMount("./data", "/data"))
+          },
+      },
+  }
+  ```
+- `Config.RawImports` passes functions to wazero as they are (`HostFunctionBuilder.WithFunc`), outside the TV ABI. A module named there replaces any TV import of that name; supplying `wasi_snapshot_preview1` implements WASI yourself (leave `WASI` nil then):
+
+  ```go
+  wloop.Config{
+      Imports:    wloop.StdImports(),
+      RawImports: map[string]map[string]any{
+          "env": {"__rquickjs_host_now_us": func() float64 { return float64(time.Now().UnixMicro()) }},
+      },
+  }
+  ```
+
 ## Value conversion
 
 | TV | Go (decoded) | Go → TV (encoding) |

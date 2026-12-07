@@ -18,6 +18,7 @@ The Guest targets Rust (wasm32); the Host targets Node / Go / Kotlin.
 | HTTP example (`wloop-http` + Node / Go / Kotlin implementations): concurrent HTTP requests inside wasm | Done → [`examples/http-fetch`](examples/http-fetch) |
 | Optional `wloop_std` Host module (secure random bytes, wall clock, getrandom backend): [`wloop-std`](rust/guest/wloop-std) + `stdImports()` / `wloop.StdImports()` in each host | Done |
 | Kotlin host [`kotlin`](kotlin) (Chicory + bytecode compiler, coroutines) | Done |
+| Guests with C code (spec Appendix E): `wasm32-wasip1` guests with Host-provided WASI, and raw (non-TV) imports for custom OS layers; QuickJS conformance guest [`rust/conformance-js`](rust/conformance-js) | Done |
 
 ## Usage
 
@@ -103,6 +104,28 @@ val sum: Int = wl.callAs("add", 1, 2)
 val name = withTimeout(500) { wl.call("lookup_with_timeout", 7u) } // on cancellation, the Guest task and the Host coroutine are cancelled too
 ```
 
+### Guests with C code
+
+A guest that links C code (e.g. QuickJS via `rquickjs`) can be built for `wasm32-wasip1`. Turn WASI on and every Host
+fills `wasi_snapshot_preview1` itself; it is off unless you set it. You choose the arguments, environment, stdin and
+stdout/stderr (by default: none, empty, and lines to the log); `proc_exit` is a trap, and the guest's `_initialize`
+runs first. Imports outside the TV ABI, such as the one rquickjs' `wasm32-unknown-unknown` shim needs, are supplied as
+raw imports; supplying `wasi_snapshot_preview1` there implements WASI yourself. See spec Appendix E.
+
+```ts
+// wasm32-wasip1
+const wl = await Wloop.instantiate(wasiGuestBytes, {
+  imports: { ...stdImports(), ...httpImports() },
+  wasi: { args: ["app"], env: { LANG: "C" } }, // `{}` for the defaults; also stdin, stdout, stderr, overrides
+});
+
+// wasm32-unknown-unknown with rquickjs' shim
+const wl2 = await Wloop.instantiate(guestBytes, {
+  imports: { ...stdImports(), ...httpImports() },
+  rawImports: { env: { __rquickjs_host_now_us: () => Date.now() * 1000 } }, // or (env) => ({ ... }) to reach env.memory
+});
+```
+
 ## Build and Test
 
 Requirements: Rust (wasm32-unknown-unknown target), Node 22.18+, Go 1.25+, JDK 21 + Gradle 8.14+.
@@ -117,6 +140,17 @@ cargo test --workspace
 
 ```bash
 cargo build --release --target wasm32-unknown-unknown -p wloop-conformance -p http-fetch-guest
+```
+
+Guests with C code ([`rust/conformance-js`](rust/conformance-js), which embeds QuickJS) are compiled with the clang from
+[wasi-sdk](https://github.com/WebAssembly/wasi-sdk) (CI uses wasi-sdk 34), for both wasm targets:
+
+```bash
+rustup target add wasm32-wasip1
+export WASI_SDK=/opt/wasi-sdk   # wherever wasi-sdk is unpacked
+cargo build --release --target wasm32-wasip1 -p wloop-conformance-js
+CC_wasm32_unknown_unknown=$WASI_SDK/bin/clang AR_wasm32_unknown_unknown=$WASI_SDK/bin/llvm-ar \
+  cargo build --release --target wasm32-unknown-unknown -p wloop-conformance-js
 ```
 
 ```bash

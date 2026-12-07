@@ -142,6 +142,31 @@ mod exports {
         crate::ABI_VERSION
     }
 
+    /// Reactor entry (spec/ABI.md 4.1, Appendix E): runs the static constructors (wasi-libc's and any linked C/C++
+    /// code's) once. Hosts call it before `wloop_abi_version`.
+    ///
+    /// Without an `_initialize` export, wasm-ld treats a module that has constructors as a command and wraps every
+    /// export with `__wasm_call_ctors`, re-running them on each call. rustc 1.100+ links wasi-libc's `crt1-reactor.o`
+    /// into WASI cdylibs, which defines `_initialize`; elsewhere (wasm32-unknown-unknown, or older rustc) this
+    /// definition takes its place (see build.rs), so every wloop guest is a proper reactor whatever C code it links.
+    /// It mirrors `crt1-reactor.o`, which also traps when called twice.
+    #[cfg(wloop_own_initialize)]
+    #[unsafe(no_mangle)]
+    pub extern "C" fn _initialize() {
+        unsafe extern "C" {
+            fn __wasm_call_ctors();
+        }
+        static mut DONE: bool = false;
+        // single-threaded (spec section 9)
+        unsafe {
+            if DONE {
+                core::arch::wasm32::unreachable();
+            }
+            DONE = true;
+            __wasm_call_ctors();
+        }
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn wloop_init() -> i64 {
         static mut DONE: bool = false;

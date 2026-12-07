@@ -10,7 +10,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Category, Wloop, WloopError } from "@wloop/host";
+import { Category, Wloop, WloopError, stdImports } from "@wloop/host";
 import { HttpErrorCode, httpImports, type HttpOptions } from "../src/index.ts";
 
 const WASM = fileURLToPath(
@@ -229,5 +229,22 @@ describe("http-fetch example", () => {
     const w = load();
     await rejectsWith(w.callAsync("fetch_title", `${base}/big?n=3000000`), Category.GUEST, 404, /no <title>/);
     assert.deepEqual(w.pending, { guestPromises: 0, hostOps: 0 });
+  });
+});
+
+// One wasm32-wasip1 guest that uses WASI (QuickJS on wasi-libc), wloop_std and wloop_http together (spec Appendix E).
+// Build first: see README.md ("Guests with C code").
+describe("wasm32-wasip1 guest", () => {
+  it("fetches with wloop_http and evaluates the body with QuickJS", async () => {
+    const wasi = new WebAssembly.Module(
+      readFileSync(fileURLToPath(new URL("../../../target/wasm32-wasip1/release/wloop_conformance_js.wasm", import.meta.url))),
+    );
+    const w = await Wloop.instantiate(wasi, { imports: { ...stdImports(), ...httpImports() }, wasi: {} });
+    const script = 'body.match(/<title>\\s*(.*?)\\s*<\\/title>/)[1] + ":" + wloop.randomBytes(4).length + ":" + (Date.now() > 0)';
+    assert.equal(await w.callAsync("js_eval_fetch", `${base}/page?name=Hello`, script), '"Hello:4:true"');
+    await assert.rejects(w.callAsync("js_eval_fetch", `${base}/missing`, "body"), (e: unknown) => {
+      assert.ok(e instanceof WloopError && e.category === Category.GUEST && /HTTP 404/.test(e.message), String(e));
+      return true;
+    });
   });
 });

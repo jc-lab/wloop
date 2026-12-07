@@ -6,6 +6,7 @@ members = [
     "rust/guest/wloop-http",
     "rust/guest/wloop-std",
     "rust/conformance",
+    "rust/conformance-js",
     "examples/http-fetch/guest",
 ]
 
