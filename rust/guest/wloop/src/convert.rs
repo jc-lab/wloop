@@ -780,6 +780,12 @@ tuple_tv!(3; A a 0, B b 1, C c 2);
 tuple_tv!(4; A a 0, B b 1, C c 2, D d 3);
 tuple_tv!(5; A a 0, B b 1, C c 2, D d 3, E e 4);
 tuple_tv!(6; A a 0, B b 1, C c 2, D d 3, E e 4, F f 5);
+tuple_tv!(7; A a 0, B b 1, C c 2, D d 3, E e 4, F f 5, G g 6);
+tuple_tv!(8; A a 0, B b 1, C c 2, D d 3, E e 4, F f 5, G g 6, H h 7);
+tuple_tv!(9; A a 0, B b 1, C c 2, D d 3, E e 4, F f 5, G g 6, H h 7, I i 8);
+tuple_tv!(10; A a 0, B b 1, C c 2, D d 3, E e 4, F f 5, G g 6, H h 7, I i 8, J j 9);
+tuple_tv!(11; A a 0, B b 1, C c 2, D d 3, E e 4, F f 5, G g 6, H h 7, I i 8, J j 9, K k 10);
+tuple_tv!(12; A a 0, B b 1, C c 2, D d 3, E e 4, F f 5, G g 6, H h 7, I i 8, J j 9, K k 10, L l 11);
 
 impl<T: AsTv> AsTv for Vec<T> {
     fn as_tv(&self) -> BorrowedTv<'_> {
