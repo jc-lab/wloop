@@ -6,8 +6,8 @@ import org.gradle.plugins.signing.SigningExtension
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 
 // Placeholder root project: no sources or artifacts of its own. It pins the plugin versions and holds the
-// settings shared by the subprojects: host/ = wloop-host (the core runtime) and
-// http/ = wloop-host-http (the wloop_http Host module).
+// settings shared by the subprojects: host/ = wloop-host (the engine-neutral core), wasmtime/ = wloop-host-wasmtime
+// and chicory/ = wloop-host-chicory (the engines), http/ = wloop-host-http (the wloop_http Host module).
 plugins {
     kotlin("jvm") version "2.5.0" apply false
     id("com.vanniktech.maven.publish") version "0.37.0" apply false

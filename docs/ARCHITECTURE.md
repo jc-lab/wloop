@@ -446,9 +446,9 @@ extern "wloop" { async fn get_user(id: u32) -> Result<User, wloop::Error>; }
 |---|---|---|
 | Node (TypeScript) | built-in `WebAssembly` (V8) | no dependencies, best performance |
 | Go | **wazero** | pure Go (no cgo), easy cross-compilation |
-| Kotlin/JVM | **Chicory → Endive** | pure JVM (no JNI). Endive is the Bytecode Alliance fork of Chicory (1.0 released) |
+| Kotlin/JVM | **Wasmtime (JNI)** or **Chicory** | Wasmtime for speed; Chicory (pure JVM, no JNI) where native code is not allowed. See D5 |
 
-Host internals are wrapped behind a `RuntimeAdapter` interface (instantiation, export calls, memory read/write/grow, import registration) so the runtime can be swapped for others such as wasmtime.
+Host internals are wrapped behind a runtime interface (instantiation, export calls, memory read/write/grow, import registration) so the runtime can be swapped. The Kotlin host has two behind `kr.jclab.wloop.spi.WasmRuntime`.
 
 ### 11.3 Host API Shape
 
@@ -549,8 +549,10 @@ wloop/
 │   ├── host/                   # TypeScript, npm package @wloop/host
 │   └── http/                   # npm package @wloop/host-http (wloop_http Host module)
 ├── go/host/                    # Go module (wazero); wloophttp/ = wloop_http Host module
-├── kotlin/                     # Gradle (Chicory 1.7, bytecode compiler)
-│   ├── host/                   # wloop-host (core runtime)
+├── kotlin/                     # Gradle
+│   ├── host/                   # wloop-host (core runtime, engine-neutral)
+│   ├── wasmtime/               # wloop-host-wasmtime (Wasmtime 51 through JNI; native/ = the Rust JNI library)
+│   ├── chicory/                # wloop-host-chicory (Chicory 1.7, bytecode compiler)
 │   └── http/                   # wloop-host-http (wloop_http Host module)
 ├── examples/http-fetch/        # concurrent HTTP requests inside wasm (guest + node + go + kotlin)
 └── docs/
@@ -576,7 +578,7 @@ wloop/
 | D2 | Default STRUCT codec | MessagePack (mature libraries in all 3 languages) |
 | D3 | Cost of Node i64 (BigInt) | **Decided: keep the single i64 ABI.** Phase 1 measurements show a BigInt round trip across the wasm boundary costs 12ns versus 183ns for a full `call("add")`, so most of the cost is in the JS codec → optimize the codec |
 | D4 | Interface definition approach | Rust macros + hand-written host bindings at first, a WIT-subset IDL later |
-| D5 | Kotlin runtime | **Decided: Chicory 1.7 + runtime bytecode compiler (default).** The interpreter is about 20x slower on the same tests |
+| D5 | Kotlin runtime | **Decided: two engines behind one API, Wasmtime preferred.** Chicory 1.7 with its bytecode compiler was the first engine (its interpreter is about 20x slower), but a large guest function becomes a JVM method over HotSpot's 8000-byte JIT limit and stays interpreted: QuickJS ran 20 to 70 times slower than on V8. Wasmtime is reached through a small JNI library of our own, not FFM (final only in JDK 22; on 21 it needs `--enable-preview`, and preview class files only load on the exact feature release) and not an existing binding (wasmtime-java is unmaintained and years behind Wasmtime). Signals-based traps are off by default so the JVM's signal handling is untouched |
 | D6 | Task arena (bulk page reclamation when a task ends) | Phase 5 optional feature |
 
 ---

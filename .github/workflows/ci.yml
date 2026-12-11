@@ -117,10 +117,44 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      # wloop-host-wasmtime builds its JNI library with cargo (kotlin/wasmtime/native/rust-toolchain.toml)
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kotlin/wasmtime/native
       - uses: gradle/actions/setup-gradle@v6
-      - name: Test
+      - name: Test (Chicory and Wasmtime)
         working-directory: kotlin
         run: ./gradlew test
       - name: Build example
         working-directory: examples/http-fetch/kotlin
         run: ../../../kotlin/gradlew build
+
+  kotlin-wasmtime:
+    name: Kotlin host on Wasmtime (${{ matrix.os }})
+    needs: rust
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # linux-x86_64 is covered by the kotlin job
+        os: [ubuntu-24.04-arm, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: guest-wasm
+          path: target
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kotlin/wasmtime/native
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Test
+        working-directory: kotlin
+        shell: bash
+        run: ./gradlew :wloop-host:testWasmtime :wloop-host-http:testWasmtime

@@ -73,7 +73,7 @@ fun appImports(p: Probe, overrides: ModuleImports.() -> Unit = {}) = stdImports(
     }
 }
 
-/** A new instance per test. The probe cannot be swapped per instance, so the module is compiled separately (with the interpreter, for speed). */
+/** A new instance per test. The probe cannot be swapped per instance, so the module is compiled separately. */
 fun load(
     maxPages: Int = 16384,
     pollBudget: Int = 64,
@@ -85,15 +85,20 @@ fun load(
         this.maxPages = maxPages
         this.pollBudget = pollBudget
         this.detectDeadlock = detectDeadlock
-        compile = COMPILE
+        runtime = RUNTIME
         log = { l, m -> p.logs += l to m }
         imports = appImports(p, overrides)
     }).instantiate()
     return w to p
 }
 
-/** With WLOOP_INTERPRETER=1, tests run on the interpreter. */
-val COMPILE = System.getenv("WLOOP_INTERPRETER") != "1"
+/**
+ * The runtime under test is named by the `wloop.runtime` system property, which each Gradle test task sets (`test`:
+ * chicory, `testWasmtime`: wasmtime). With WLOOP_INTERPRETER=1, Chicory runs its interpreter.
+ */
+val RUNTIME_NAME: String = System.getProperty("wloop.runtime") ?: "auto"
+val RUNTIME: kr.jclab.wloop.spi.WasmRuntime? =
+    if (RUNTIME_NAME == "chicory" && System.getenv("WLOOP_INTERPRETER") == "1") kr.jclab.wloop.chicory.ChicoryRuntime(compile = false) else null
 
 fun Wloop.c(name: String, vararg args: Any?): Any? = callBlocking(name, *args)
 

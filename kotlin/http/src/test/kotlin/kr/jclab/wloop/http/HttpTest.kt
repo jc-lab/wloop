@@ -106,7 +106,7 @@ class HttpTest {
 
     private fun load(configure: HttpOptions.() -> Unit = {}): Wloop =
         WloopModule(Wasm.bytes("http_fetch_guest.wasm"), WloopConfig().apply {
-            compile = COMPILE
+            runtime = RUNTIME
             imports = httpImports(configure)
             log = { _, _ -> }
         }).instantiate()
@@ -121,7 +121,7 @@ class HttpTest {
     @Test
     fun `documented imports builder form compiles and works`() {
         val w = Wloop.create(Wasm.bytes("http_fetch_guest.wasm")) {
-            compile = COMPILE
+            runtime = RUNTIME
             log = { _, _ -> }
             imports = imports {
                 module("app") {
@@ -281,7 +281,7 @@ class HttpTest {
         val f = java.io.File("../../target/wasm32-wasip1/release/wloop_conformance_js.wasm")
         if (!f.exists()) kotlin.test.fail("${f.absolutePath} not found (build rust/conformance-js first, see README.md)")
         Wloop.create(f.readBytes()) {
-            compile = COMPILE
+            runtime = RUNTIME
             imports = kr.jclab.wloop.stdImports() + httpImports()
             wasi()
         }.use { w ->

@@ -1,0 +1,4 @@
+# Wasmtime 51 needs Rust 1.97 or later.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

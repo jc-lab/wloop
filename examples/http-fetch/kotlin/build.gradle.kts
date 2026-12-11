@@ -11,7 +11,7 @@ repositories {
 }
 
 dependencies {
-    implementation("kr.jclab:wloop-host:0.1.0-SNAPSHOT")
+    implementation("kr.jclab:wloop-host-wasmtime:0.1.0-SNAPSHOT") // the engine; brings kr.jclab:wloop-host
     implementation("kr.jclab:wloop-host-http:0.1.0-SNAPSHOT")
 }
 
