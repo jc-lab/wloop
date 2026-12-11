@@ -23,8 +23,9 @@ object Wasm {
     }
 }
 
-/** With WLOOP_INTERPRETER=1, tests run on the interpreter. */
-val COMPILE = System.getenv("WLOOP_INTERPRETER") != "1"
+/** Runtime under test: see host/src/test Fixtures.kt (`wloop.runtime`, WLOOP_INTERPRETER=1). */
+val RUNTIME: kr.jclab.wloop.spi.WasmRuntime? =
+    if (System.getProperty("wloop.runtime") == "chicory" && System.getenv("WLOOP_INTERPRETER") == "1") kr.jclab.wloop.chicory.ChicoryRuntime(compile = false) else null
 
 fun Wloop.c(name: String, vararg args: Any?): Any? = callBlocking(name, *args)
 

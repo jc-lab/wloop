@@ -2,7 +2,8 @@ name: Release
 
 # Pushing a tag like v1.2.3 (or v1.2.3-rc.1) runs the full CI, then publishes
 #   - npm:           @wloop/host@1.2.3, @wloop/host-http@1.2.3        (trusted publishing via OIDC, no token)
-#   - Maven Central: kr.jclab:wloop-host:1.2.3, kr.jclab:wloop-host-http:1.2.3
+#   - Maven Central: kr.jclab:wloop-host, wloop-host-chicory, wloop-host-wasmtime, wloop-host-http (all 1.2.3)
+#     wloop-host-wasmtime bundles its JNI library for six platforms, built by the wasmtime-jni job.
 # Pre-release versions (containing "-") go to the npm "next" dist-tag.
 
 on:
@@ -79,20 +80,80 @@ jobs:
         working-directory: js/http
         run: npm publish --tag "$DIST_TAG"
 
+  wasmtime-jni:
+    name: Wasmtime JNI library (${{ matrix.platform }})
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # Linux builds run in manylinux_2_28 containers: the library then needs only glibc 2.28 (RHEL 8, Debian 10+).
+          - { platform: linux-x86_64, os: ubuntu-latest, image: quay.io/pypa/manylinux_2_28_x86_64, lib: libwloop_wasmtime_jni.so }
+          - { platform: linux-aarch64, os: ubuntu-24.04-arm, image: quay.io/pypa/manylinux_2_28_aarch64, lib: libwloop_wasmtime_jni.so }
+          - { platform: macos-aarch64, os: macos-latest, target: aarch64-apple-darwin, lib: libwloop_wasmtime_jni.dylib }
+          - { platform: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin, lib: libwloop_wasmtime_jni.dylib }
+          - { platform: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc, lib: wloop_wasmtime_jni.dll }
+          - { platform: windows-aarch64, os: windows-latest, target: aarch64-pc-windows-msvc, lib: wloop_wasmtime_jni.dll }
+    defaults:
+      run:
+        shell: bash
+        working-directory: kotlin/wasmtime/native
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build (manylinux)
+        if: matrix.image
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e CARGO_TARGET_DIR=/src/target ${{ matrix.image }} bash -ec '
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            . "$HOME/.cargo/env"
+            cargo build --release --locked
+            objdump -T target/release/${{ matrix.lib }} | grep -o "GLIBC_[0-9.]*" | sort -Vu | tail -1'
+          mkdir -p out && cp target/release/${{ matrix.lib }} out/
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.target
+      - name: Build
+        if: matrix.target
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          rustup target add ${{ matrix.target }} # into the toolchain rust-toolchain.toml pins
+          cargo build --release --locked --target ${{ matrix.target }}
+          mkdir -p out && cp target/${{ matrix.target }}/release/${{ matrix.lib }} out/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wasmtime-jni-${{ matrix.platform }}
+          path: kotlin/wasmtime/native/out/${{ matrix.lib }}
+          if-no-files-found: error
+          retention-days: 7
+
   maven:
     name: Publish to Maven Central
-    needs: [version, ci]
+    needs: [version, ci, wasmtime-jni]
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: kotlin
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wasmtime-jni-*
+          path: kotlin/wasmtime/native/dist
+      - name: Lay out the JNI libraries as native/dist/<platform>/
+        working-directory: kotlin/wasmtime/native/dist
+        run: for d in wasmtime-jni-*; do mv "$d" "${d#wasmtime-jni-}"; done && find . -type f
+      - uses: actions/download-artifact@v8
+        with:
+          name: guest-wasm
+          path: target
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v6
+      - name: Test on Wasmtime with the release library (linux-x86_64)
+        run: ./gradlew :wloop-host:testWasmtime :wloop-host-http:testWasmtime -PwloopRequireAllNatives
       - name: Install gpg secret key
         env:
           GPG_SECRET_KEY: ${{ secrets.OSSRH_GPG_SECRET_KEY }}
@@ -108,6 +169,7 @@ jobs:
           GPG_PASSPHRASE: ${{ secrets.OSSRH_GPG_SECRET_KEY_PASSWORD }}
         run: >-
           ./gradlew publishToMavenCentral
+          -PwloopRequireAllNatives
           -PreleaseVersion="${{ needs.version.outputs.version }}"
           -Psigning.gnupg.executable=gpg
           -Psigning.gnupg.keyName="$GPG_KEY_NAME"

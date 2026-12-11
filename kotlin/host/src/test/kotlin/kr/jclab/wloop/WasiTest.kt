@@ -6,11 +6,10 @@
 // Build first: see README.md ("Guests with C code").
 package kr.jclab.wloop
 
-import com.dylibso.chicory.runtime.HostFunction
 import com.dylibso.chicory.wasi.WasiOptions
 import com.dylibso.chicory.wasi.WasiPreview1
-import com.dylibso.chicory.wasm.types.FunctionType
-import com.dylibso.chicory.wasm.types.ValType
+import kr.jclab.wloop.chicory.toRawHostFunction
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
@@ -21,6 +20,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
@@ -34,15 +34,17 @@ class WasiTest {
     /** Stands in for wloop_http.fetch where a test does not fetch. */
     private val noHttp = imports { module("wloop_http") { raw("fetch") { _, _ -> throw RuntimeException("no HTTP in this test") } } }
 
-    private fun nowUs(value: Double, type: ValType = ValType.F64) =
-        HostFunction("env", "__rquickjs_host_now_us", FunctionType.of(listOf(), listOf(type))) { _, _ ->
-            longArrayOf(if (type == ValType.F64) java.lang.Double.doubleToRawLongBits(value) else value.toLong())
+    private fun nowUs(value: Double, type: WasmValType = WasmValType.F64) =
+        RawHostFunction("env", "__rquickjs_host_now_us", WasmFuncType(listOf(), listOf(type))) { _, _ ->
+            longArrayOf(if (type == WasmValType.F64) value.toRawBits() else value.toLong())
         }
+
+    private val yieldFn = RawHostFunction("wasi_snapshot_preview1", "sched_yield", WasmFuncType(listOf(), listOf(WasmValType.I32))) { _, _ -> longArrayOf(0) }
 
     private fun load(target: String, configure: WloopConfig.() -> Unit = {}): Pair<Wloop, List<Pair<LogLevel, String>>> {
         val logs = CopyOnWriteArrayList<Pair<LogLevel, String>>()
         val w = Wloop.create(bytes(target)) {
-            compile = COMPILE
+            runtime = RUNTIME
             log = { l, m -> logs += l to m }
             imports = stdImports() + noHttp
             if (target == "wasm32-wasip1") wasi()
@@ -109,9 +111,7 @@ class WasiTest {
     }
 
     @Test
-    fun `wasi settings give args, env, stdin, streams and files`() {
-        val dir = Files.createTempDirectory("wloop-wasi")
-        Files.writeString(dir.resolve("data.txt"), "from the host")
+    fun `wasi settings give args, env, stdin and streams`() {
         val out = ByteArrayOutputStream()
         val err = ByteArrayOutputStream()
         val (w, logs) = load("wasm32-wasip1") {
@@ -121,7 +121,6 @@ class WasiTest {
                 stdin = "line 1\nline 2\n".toByteArray()
                 stdout = out
                 stderr = err
-                configure = { withDirectory("/data", dir) }
             }
         }
         w.use {
@@ -129,7 +128,6 @@ class WasiTest {
             assertEquals("B=2\nA=1=one", w.c("wasi_env"))
             assertEquals("line 1\nline 2\n", w.c("wasi_stdin"))
             assertEquals("", w.c("wasi_stdin"), "stdin is read once per instance")
-            assertEquals("from the host", w.c("wasi_read_file", "/data/data.txt"))
             assertErr(w.err("wasi_read_file", "/data/missing"), Category.GUEST, "/data/missing: ")
             w.c("wasi_print", "out\npartial", "err\n")
             assertEquals("out\npartial", out.toString(Charsets.UTF_8))
@@ -139,12 +137,28 @@ class WasiTest {
         load("wasm32-wasip1") { wasi { stdin = "again".toByteArray() } }.first.use { assertEquals("again", it.c("wasi_stdin")) }
     }
 
+    @Test
+    fun `wasi directories give files where the runtime supports them`() {
+        val dir = Files.createTempDirectory("wloop-wasi")
+        Files.writeString(dir.resolve("data.txt"), "from the host")
+        if (RUNTIME_NAME == "wasmtime") {
+            val e = assertFailsWith<WloopException> { load("wasm32-wasip1") { wasi { directories = mapOf("/data" to dir) } } }
+            assertErr(e, Category.INVALID_ARGUMENT, "wasi.directories")
+            return
+        }
+        load("wasm32-wasip1") { wasi { directories = mapOf("/data" to dir) } }.first.use { w ->
+            assertEquals("from the host", w.c("wasi_read_file", "/data/data.txt"))
+            assertErr(w.err("wasi_read_file", "/data/missing"), Category.GUEST, "/data/missing: ")
+        }
+    }
+
     /** rawImports can carry a WASI implementation of the application's own, here Chicory's with custom options. */
     @Test
     fun `own WasiPreview1 through rawImports`() {
+        assumeTrue(RUNTIME_NAME == "chicory", "Chicory host functions need ChicoryRuntime")
         val own = WasiPreview1.builder().withOptions(WasiOptions.builder().withArguments(listOf("own", "wasi")).build()).build()
         own.use {
-            load("wasm32-wasip1") { wasi = null; rawImports = own.toHostFunctions().toList() }.first.use { w ->
+            load("wasm32-wasip1") { wasi = null; rawImports = own.toHostFunctions().map { it.toRawHostFunction() } }.first.use { w ->
                 assertEquals("own\nwasi", w.c("wasi_args"))
                 assertEquals("3", w.c("js_eval", "1 + 2"))
             }
@@ -155,13 +169,12 @@ class WasiTest {
     fun `wasi is off unless set`() {
         fun create(configure: WloopConfig.() -> Unit) = assertFailsWith<WloopException> {
             Wloop.create(bytes("wasm32-wasip1")) {
-                compile = false
+                runtime = RUNTIME
                 imports = stdImports() + noHttp
                 configure()
             }.close()
         }
         assertErr(create {}, Category.NOT_FOUND, """wasi_snapshot_preview1\.\* \(WASI is off: set wasi\)""")
-        val yieldFn = HostFunction("wasi_snapshot_preview1", "sched_yield", FunctionType.of(listOf(), listOf(ValType.I32))) { _, _ -> longArrayOf(0) }
         assertErr(create { wasi(); rawImports = listOf(yieldFn) }, Category.INVALID_ARGUMENT, "not both")
         assertErr(create { wasi { env = mapOf("A=B" to "c") } }, Category.INVALID_ARGUMENT, """wasi\.env""")
         assertErr(create { wasi { args = listOf("a\u0000b") } }, Category.INVALID_ARGUMENT, """wasi\.args""")
@@ -185,24 +198,46 @@ class WasiTest {
         }
     }
 
+    /**
+     * Deep JS recursion recurses natively in the guest. It must end as an error, QuickJS' own stack check (GUEST) or a
+     * wasm stack overflow (TRAP), never take the JVM down.
+     */
+    @Test
+    fun `deep recursion ends as an error`() {
+        load("wasm32-unknown-unknown") { rawImports = listOf(nowUs(0.0)) }.first.use { w ->
+            val e = w.err("js_eval", "function f(n) { return n == 0 ? 0 : 1 + f(n - 1) } f(1e7)")
+            assertTrue(e.category == Category.GUEST || e.category == Category.TRAP, e.toString())
+            if (e.category == Category.GUEST) assertEquals("3", w.c("js_eval", "1 + 2"), "the instance stays usable")
+        }
+        if (RUNTIME_NAME != "wasmtime") return
+        // A small wasm stack runs out before QuickJS' check does: a trap that poisons the instance.
+        load("wasm32-unknown-unknown") {
+            runtime = kr.jclab.wloop.wasmtime.WasmtimeRuntime(maxWasmStack = 64L shl 10)
+            rawImports = listOf(nowUs(0.0))
+        }.first.use { w ->
+            assertErr(w.err("js_eval", "function f(n) { return n == 0 ? 0 : 1 + f(n - 1) } f(1e7)"), Category.TRAP, "call stack exhausted")
+            assertNotNull(w.poisonedError)
+            assertErr(w.err("js_eval", "1"), Category.TRAP, "poisoned")
+        }
+    }
+
     @Test
     fun `raw import errors`() {
         val unknown = bytes("wasm32-unknown-unknown")
-        fun create(wasm: ByteArray = unknown, raw: List<HostFunction>) = assertFailsWith<WloopException> {
+        fun create(wasm: ByteArray = unknown, raw: List<RawHostFunction>) = assertFailsWith<WloopException> {
             Wloop.create(wasm) {
-                compile = false
+                runtime = RUNTIME
                 imports = stdImports() + noHttp
                 rawImports = raw
             }.close()
         }
         assertErr(create(raw = listOf()), Category.NOT_FOUND, """missing imports: env\.__rquickjs_host_now_us""")
-        val other = HostFunction("env", "other", FunctionType.of(listOf(), listOf())) { _, _ -> null }
+        val other = RawHostFunction("env", "other", WasmFuncType(listOf(), listOf())) { _, _ -> null }
         assertErr(create(raw = listOf(other)), Category.NOT_FOUND, """env\.__rquickjs_host_now_us \(rawImports\)""")
-        assertErr(create(raw = listOf(nowUs(0.0, ValType.I32))), Category.TRAP, "__rquickjs_host_now_us|type")
-        val wloopFn = HostFunction("wloop", "log", FunctionType.of(listOf(), listOf())) { _, _ -> null }
+        assertErr(create(raw = listOf(nowUs(0.0, WasmValType.I32))), Category.TRAP, "__rquickjs_host_now_us|type")
+        val wloopFn = RawHostFunction("wloop", "log", WasmFuncType(listOf(), listOf())) { _, _ -> null }
         assertErr(create(raw = listOf(wloopFn)), Category.INVALID_ARGUMENT, "\"wloop\"")
         // A module in rawImports replaces the built-in WASI entirely.
-        val yieldFn = HostFunction("wasi_snapshot_preview1", "sched_yield", FunctionType.of(listOf(), listOf(ValType.I32))) { _, _ -> longArrayOf(0) }
         assertErr(
             create(bytes("wasm32-wasip1"), listOf(yieldFn)),
             Category.NOT_FOUND,

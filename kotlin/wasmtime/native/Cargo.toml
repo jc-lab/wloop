@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 JC-Lab
+
+# JNI bridge between wloop-host-wasmtime (Kotlin) and Wasmtime. Built per platform and bundled in the jar under
+# kr/jclab/wloop/wasmtime/native/<os>-<arch>/. See ../README.md.
+[package]
+name = "wloop-wasmtime-jni"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = { version = "0.21.1", default-features = false }
+wasmtime = { version = "51.0.1", default-features = false, features = ["runtime", "cranelift", "std", "parallel-compilation"] }
+
+# Not part of the guest workspace at the repository root (that one builds wasm with panic=abort).
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+# Panics are caught at every JNI entry point and turned into Java exceptions; they must unwind to get there.
+panic = "unwind"

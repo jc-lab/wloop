@@ -17,7 +17,7 @@ The Guest targets Rust (wasm32); the Host targets Node / Go / Kotlin.
 | `wloop_http` Host module, separate from the core: [`@wloop/host-http`](js/http), Go [`wloophttp`](go/host/wloophttp), `kr.jclab:wloop-host-http` ([`kotlin/http`](kotlin/http)) | Done |
 | HTTP example (`wloop-http` + Node / Go / Kotlin implementations): concurrent HTTP requests inside wasm | Done → [`examples/http-fetch`](examples/http-fetch) |
 | Optional `wloop_std` Host module (secure random bytes, wall clock, getrandom backend): [`wloop-std`](rust/guest/wloop-std) + `stdImports()` / `wloop.StdImports()` in each host | Done |
-| Kotlin host [`kotlin`](kotlin) (Chicory + bytecode compiler, coroutines) | Done |
+| Kotlin host [`kotlin`](kotlin) (coroutines; engine: Wasmtime through JNI, or Chicory + bytecode compiler) | Done |
 | Guests with C code (spec Appendix E): `wasm32-wasip1` guests with Host-provided WASI, and raw (non-TV) imports for custom OS layers; QuickJS conformance guest [`rust/conformance-js`](rust/conformance-js) | Done |
 
 ## Usage
@@ -177,7 +177,7 @@ Pushing a `vX.Y.Z` tag runs CI and then publishes that version (`.github/workflo
 | Package | Registry |
 |---|---|
 | `@wloop/host`, `@wloop/host-http` | npm (trusted publishing; versions with a `-` suffix go to the `next` dist-tag) |
-| `kr.jclab:wloop-host`, `kr.jclab:wloop-host-http` | Maven Central |
+| `kr.jclab:wloop-host`, `kr.jclab:wloop-host-wasmtime`, `kr.jclab:wloop-host-chicory`, `kr.jclab:wloop-host-http` | Maven Central |
 
 ```bash
 git tag v0.1.0 && git push origin v0.1.0

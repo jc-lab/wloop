@@ -4,3 +4,5 @@ dist/
 .gradle/
 build/
 .kotlin/
+kotlin/wasmtime/native/dist/
+kotlin/wasmtime/native/out/

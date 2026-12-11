@@ -4,18 +4,14 @@
 // wloop instance: loading, import wiring, export calls, async loop (spec/ABI.md chapter 4, chapters 6–10).
 package kr.jclab.wloop
 
-import com.dylibso.chicory.compiler.MachineFactoryCompiler
-import com.dylibso.chicory.runtime.ExportFunction
-import com.dylibso.chicory.runtime.ImportValues
-import com.dylibso.chicory.runtime.Instance
-import com.dylibso.chicory.runtime.Machine
-import com.dylibso.chicory.runtime.Memory
-import com.dylibso.chicory.wasm.Parser
-import com.dylibso.chicory.wasm.WasmModule
-import com.dylibso.chicory.wasm.types.ExternalType
-import com.dylibso.chicory.wasm.types.FunctionImport
-import com.dylibso.chicory.wasm.types.FunctionType
-import com.dylibso.chicory.wasm.types.ValType
+import kr.jclab.wloop.spi.ProcExitException
+import kr.jclab.wloop.spi.WasiSetup
+import kr.jclab.wloop.spi.WasmExternKind
+import kr.jclab.wloop.spi.WasmFunction
+import kr.jclab.wloop.spi.WasmImport
+import kr.jclab.wloop.spi.WasmInstanceHandle
+import kr.jclab.wloop.spi.WasmModuleHandle
+import kr.jclab.wloop.spi.WasmRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineName
@@ -30,10 +26,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
-import com.dylibso.chicory.runtime.HostFunction as ChicoryHostFunction
 
 /** Guest log level. */
 enum class LogLevel { TRACE, DEBUG, INFO, WARN, ERROR }
@@ -49,8 +45,12 @@ class WloopConfig {
     /** Whether to fail calls that can never finish with DEADLOCK (spec 6.4). Turn off if an export is designed to be woken only by another export call. */
     var detectDeadlock: Boolean = true
 
-    /** Whether to compile wasm to JVM bytecode (Chicory compiler). false means the interpreter. */
-    var compile: Boolean = true
+    /**
+     * The wasm engine. null picks one from the classpath: the runtime named by the `wloop.runtime` system property
+     * ("wasmtime", "chicory"), else the available one with the highest priority (wloop-host-wasmtime where its native
+     * library supports the platform, then wloop-host-chicory).
+     */
+    var runtime: WasmRuntime? = null
 
     /** Guest log handler. */
     var log: (LogLevel, String) -> Unit = { level, msg -> System.err.println("[wloop:${level.name.lowercase()}] $msg") }
@@ -59,15 +59,15 @@ class WloopConfig {
     var imports: Imports = Imports()
 
     /**
-     * Imports handed to Chicory as they are, outside the TV ABI. A Chicory host function receives the calling
-     * `Instance` (for memory access) and raw wasm values. Use them for imports a guest's C code declares itself, e.g.
-     * rquickjs' `env.__rquickjs_host_now_us() -> f64` on wasm32-unknown-unknown.
+     * Imports supplied as they are, outside the TV ABI: plain wasm values and access to the guest's memory. Use them
+     * for imports a guest's C code declares itself, e.g. rquickjs' `env.__rquickjs_host_now_us() -> f64` on
+     * wasm32-unknown-unknown.
      *
      * A module named here is supplied entirely by [rawImports] and replaces any module of the same name in
      * [imports]; supplying `wasi_snapshot_preview1` here implements WASI yourself (leave [wasi] null then). The
      * runtime module `wloop` cannot be replaced. Signatures are checked when the guest is instantiated.
      */
-    var rawImports: List<ChicoryHostFunction> = emptyList()
+    var rawImports: List<RawHostFunction> = emptyList()
 
     /**
      * Turns on the built-in WASI preview 1 for guests that import `wasi_snapshot_preview1` (wasm32-wasip1). null
@@ -101,41 +101,51 @@ private val CORE_EXPORTS = listOf(
     "wloop_poll", "wloop_resolve", "wloop_resolve_batch", "wloop_cancel", "wloop_promise_release",
 )
 
-/** A compiled guest module. Can create multiple instances. */
-class WloopModule(wasm: ByteArray, val config: WloopConfig = WloopConfig()) {
-    internal val module: WasmModule = try {
-        Parser.parse(wasm)
+/**
+ * A compiled guest module. Can create multiple instances.
+ *
+ * [close] releases the compiled code once it is no longer needed for new instances (running instances keep theirs);
+ * with a native runtime this frees native memory sooner than garbage collection would.
+ */
+class WloopModule(wasm: ByteArray, val config: WloopConfig = WloopConfig()) : AutoCloseable {
+    /** The engine running this module's instances. */
+    val runtime: WasmRuntime = Runtimes.select(config.runtime)
+
+    internal val handle: WasmModuleHandle = try {
+        runtime.compile(wasm)
+    } catch (e: WloopException) {
+        throw e
     } catch (e: Exception) {
         throw WloopException(Category.INVALID_ARGUMENT, 0, "invalid wasm module: ${e.message}", e)
     }
-    internal val machineFactory: ((Instance) -> Machine)?
-    internal val imports: List<Pair<FunctionImport, FunctionType>>
-    internal val rawImports: Map<String, Map<String, ChicoryHostFunction>> =
-        config.rawImports.groupBy { it.module() }.mapValues { (_, fs) -> fs.associateBy { it.name() } }
+    internal val imports: List<WasmImport> get() = handle.imports
+    internal val rawImports: Map<String, Map<String, RawHostFunction>> =
+        config.rawImports.groupBy { it.module }.mapValues { (_, fs) -> fs.associateBy { it.name } }
     internal val usesWasi: Boolean
     internal val hasInitialize: Boolean
     private val exports = LinkedHashMap<String, Int>()
 
     init {
-        val types = module.typeSection()
-        val funcImports = (0 until module.importSection().importCount())
-            .map { module.importSection().getImport(it) }
-            .filterIsInstance<FunctionImport>()
-        imports = funcImports.map { it to types.getType(it.typeIndex()) }
+        try {
+            usesWasi = check()
+            hasInitialize = handle.exports.any { it.name == "_initialize" && it.kind == WasmExternKind.FUNCTION }
+        } catch (e: Throwable) {
+            handle.close()
+            throw e
+        }
+    }
 
+    /** Validates exports and imports. Returns whether the guest imports WASI. */
+    private fun check(): Boolean {
         val names = HashSet<String>()
-        val es = module.exportSection()
         var hasMemory = false
-        for (i in 0 until es.exportCount()) {
-            val e = es.getExport(i)
-            when (e.exportType()) {
-                ExternalType.MEMORY -> if (e.name() == "memory") hasMemory = true
-                ExternalType.FUNCTION -> {
-                    names += e.name()
-                    val idx = e.index()
-                    val ft = if (idx < funcImports.size) types.getType(funcImports[idx].typeIndex())
-                    else module.functionSection().getFunctionType(idx - funcImports.size, types)
-                    if (!e.name().startsWith("wloop_") && allI64(ft)) exports[e.name()] = ft.params().size
+        for (e in handle.exports) {
+            when (e.kind) {
+                WasmExternKind.MEMORY -> if (e.name == "memory") hasMemory = true
+                WasmExternKind.FUNCTION -> {
+                    names += e.name
+                    val ft = e.type // null: a value type wloop cannot express (v128, references)
+                    if (ft != null && !e.name.startsWith("wloop_") && allI64(ft)) exports[e.name] = ft.params.size
                 }
                 else -> {}
             }
@@ -153,19 +163,20 @@ class WloopModule(wasm: ByteArray, val config: WloopConfig = WloopConfig()) {
             if (WASI_MODULE in rawImports) throw WloopException.invalidArgument("set either wasi or rawImports for $WASI_MODULE, not both")
             w.validate()
         }
-        hasInitialize = "_initialize" in names
 
         val missing = ArrayList<String>()
         var wasi = false
-        for ((imp, ft) in imports) {
-            val (mod, name) = imp.module() to imp.name()
+        for (imp in handle.imports) {
+            val (mod, name, ft) = Triple(imp.module, imp.name, imp.type)
             val raw = rawImports[mod]
-            if (raw != null) {
+            if (ft == null) {
+                missing += "$mod.$name (not a function, or a value type other than i32/i64/f32/f64)"
+            } else if (raw != null) {
                 if (name !in raw) missing += "$mod.$name (rawImports)"
             } else if (mod == WASI_MODULE) {
                 if (config.wasi == null) {
                     if (!wasi) missing += "$mod.* (WASI is off: set wasi)"
-                } else if (name !in WASI_FUNCTIONS) {
+                } else if (name !in runtime.wasiFunctions) {
                     missing += "$mod.$name (not in WASI preview 1)"
                 }
                 wasi = true
@@ -178,9 +189,8 @@ class WloopModule(wasm: ByteArray, val config: WloopConfig = WloopConfig()) {
             }
         }
         if (missing.isNotEmpty()) throw WloopException.notFound("missing imports: ${missing.sorted().joinToString()}")
-        usesWasi = wasi
-
-        machineFactory = if (config.compile) MachineFactoryCompiler.compile(module)::apply else null
+        if (wasi) runtime.checkWasi(config.wasi!!)
+        return wasi
     }
 
     /** List of user export names. */
@@ -192,7 +202,9 @@ class WloopModule(wasm: ByteArray, val config: WloopConfig = WloopConfig()) {
     /** Creates a new instance. */
     fun instantiate(): Wloop = Wloop(this)
 
-    private fun allI64(ft: FunctionType) = ft.returns() == listOf(ValType.I64) && ft.params().all { it == ValType.I64 }
+    override fun close() = handle.close()
+
+    private fun allI64(ft: WasmFuncType) = ft.results == listOf(WasmValType.I64) && ft.params.all { it == WasmValType.I64 }
 }
 
 /**
@@ -217,17 +229,18 @@ class Wloop internal constructor(val module: WloopModule) : AutoCloseable {
     private val start = System.nanoTime()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineName("wloop-$id"))
     private val queue = EventQueue()
-    private val instance: Instance
-    private val memory: Memory
-    private val mem: GuestMemory
-    private val pages: PageManager
-    private val core = HashMap<String, ExportFunction>()
-    private val exports = HashMap<String, ExportFunction>()
     private val stdout = LogLineStream(LogLevel.INFO, config.log)
     private val stderr = LogLineStream(LogLevel.WARN, config.log)
-    private val wasi = if (module.usesWasi) newWasi(config.wasi!!, stdout, stderr) else null
 
-    @Volatile private var loopThread: Thread = Thread.currentThread()
+    // Set up on the loop thread before the constructor returns (see init).
+    private lateinit var instance: WasmInstanceHandle
+    private lateinit var memory: WasmMemory
+    private lateinit var mem: GuestMemory
+    private lateinit var pages: PageManager
+    private val core = HashMap<String, WasmFunction>()
+    private val exports = HashMap<String, WasmFunction>()
+
+    private val loopThread: Thread
     @Volatile private var inGuest = false
     private val done = CompletableFuture<Unit>()
 
@@ -264,40 +277,65 @@ class Wloop internal constructor(val module: WloopModule) : AutoCloseable {
     }
 
     init {
-        val iv = ImportValues.builder()
-        val wasiFunctions = wasi?.toHostFunctions()?.associateBy { it.name() }.orEmpty()
-        for ((imp, ft) in module.imports) {
-            val mod = imp.module()
-            val name = imp.name()
-            val raw = module.rawImports[mod]
-            if (raw != null) {
-                iv.addFunction(raw.getValue(name))
-                continue
-            }
-            if (mod == WASI_MODULE) {
-                iv.addFunction(wasiFunctions.getValue(name))
-                continue
-            }
-            val handle: (LongArray) -> LongArray? = if (mod == "wloop") {
-                { args -> coreImport(name, args) }
-            } else {
-                val impl = config.imports.lookup(mod, name)!!
-                { args -> longArrayOf(callImport(mod, name, impl, args)) }
-            }
-            iv.addFunction(ChicoryHostFunction(mod, name, ft) { _, args -> handle(args) })
+        // All guest code, initialization included, runs on the loop thread (a native runtime needs its stack size).
+        val ready = CompletableFuture<Unit>()
+        val t = Thread(null, { run(ready) }, "wloop-loop-$id", module.runtime.loopThreadStackSize)
+        t.isDaemon = true
+        loopThread = t
+        t.start()
+        try {
+            ready.join()
+        } catch (e: CompletionException) {
+            scope.cancel()
+            throw e.cause ?: e
         }
-        val builder = Instance.builder(module.module).withImportValues(iv.build())
-        module.machineFactory?.let { f -> builder.withMachineFactory { f(it) } }
+    }
+
+    private fun run(ready: CompletableFuture<Unit>) {
+        try {
+            setUp()
+        } catch (e: Throwable) {
+            if (::instance.isInitialized) runCatching { instance.close() }
+            done.complete(Unit)
+            ready.completeExceptionally(e)
+            return
+        }
+        ready.complete(Unit)
+        loop()
+    }
+
+    private fun setUp() {
+        val handlers = ArrayList<WasmHostFunction?>()
+        for (imp in module.imports) {
+            val (mod, name, ft) = Triple(imp.module, imp.name, imp.type!!)
+            val raw = module.rawImports[mod]
+            handlers += when {
+                raw != null -> {
+                    val f = raw.getValue(name)
+                    if (f.type != ft) throw WloopException.trap("instantiate: import $mod.$name has type ${f.type} in rawImports, the guest expects $ft")
+                    f.body
+                }
+                mod == WASI_MODULE -> null
+                mod == "wloop" -> WasmHostFunction { _, args -> coreImport(name, args) }
+                else -> {
+                    val impl = config.imports.lookup(mod, name)!!
+                    WasmHostFunction { _, args -> longArrayOf(callImport(mod, name, impl, args)) }
+                }
+            }
+        }
+        val wasi = if (module.usesWasi) WasiSetup(config.wasi!!, stdout, stderr) else null
         instance = try {
-            builder.build()
-        } catch (e: Exception) {
+            module.handle.instantiate(handlers, wasi)
+        } catch (e: WloopException) {
+            throw e
+        } catch (e: Throwable) {
             throw WloopException.trap("instantiate: ${e.message}", e)
         }
-        memory = instance.memory()
-        for (n in CORE_EXPORTS) core[n] = instance.export(n)
-        for (n in module.exportNames) exports[n] = instance.export(n)
+        memory = instance.memory
+        for (n in CORE_EXPORTS) core[n] = instance.function(n)!!
+        for (n in module.exportNames) exports[n] = instance.function(n)!!
         mem = object : GuestMemory {
-            override val memory: Memory get() = this@Wloop.memory
+            override val memory: WasmMemory get() = this@Wloop.memory
             override fun alloc(size: Int, align: Int): Int = this@Wloop.alloc(size, align)
             override fun free(ptr: Int, size: Int, align: Int) {
                 guestCall("wloop_free", ptr.toLong() and 0xffffffffL, size.toLong(), align.toLong())
@@ -315,17 +353,11 @@ class Wloop internal constructor(val module: WloopModule) : AutoCloseable {
             throw WloopException.invalidArgument(e.message ?: "invalid maxPages")
         }
 
-        // During instantiation there is no loop yet: this thread runs the Guest.
         // Reactor initialization (spec 4.1): static constructors, e.g. wasi-libc's, run before anything else.
-        if (module.hasInitialize) guestCall(instance.export("_initialize"))
+        if (module.hasInitialize) guestCall(instance.function("_initialize")!!)
         val abi = guestCall("wloop_abi_version").toInt()
         if (abi != ABI_VERSION) throw WloopException.notFound("guest ABI version $abi is not supported (host: $ABI_VERSION)")
         takeResult(Tv(guestCall("wloop_init")))
-
-        val t = Thread(::loop, "wloop-loop-$id")
-        t.isDaemon = true
-        loopThread = t
-        t.start()
     }
 
     // -----------------------------------------------------------------------
@@ -403,7 +435,6 @@ class Wloop internal constructor(val module: WloopModule) : AutoCloseable {
         scope.cancel()
         stdout.drain()
         stderr.drain()
-        wasi?.close()
     }
 
     // -----------------------------------------------------------------------
@@ -442,6 +473,12 @@ class Wloop internal constructor(val module: WloopModule) : AutoCloseable {
                 if (needPoll) pump()
             }
         } finally {
+            // The runtime instance (native memory for some runtimes) goes with the loop: nothing runs Guest code after this.
+            try {
+                instance.close()
+            } catch (e: Throwable) {
+                config.log(LogLevel.ERROR, "wloop: closing the instance failed: $e")
+            }
             done.complete(Unit)
         }
     }
@@ -651,13 +688,12 @@ class Wloop internal constructor(val module: WloopModule) : AutoCloseable {
     private fun guestCall(name: String, vararg args: Long): Long = guestCall(core[name] ?: exports[name]!!, *args)
 
     /** Runs Guest code. On a trap or a fatal Host-side error, marks the instance poisoned. */
-    private fun guestCall(f: ExportFunction, vararg args: Long): Long {
+    private fun guestCall(f: WasmFunction, vararg args: Long): Long {
         usable()?.let { throw it }
         depth++
         inGuest = true
         try {
-            val r = f.apply(*args)
-            return if (r != null && r.isNotEmpty()) r[0] else 0
+            return f.call(*args)
         } catch (e: Throwable) {
             throw poison(e)
         } finally {
@@ -668,11 +704,13 @@ class Wloop internal constructor(val module: WloopModule) : AutoCloseable {
 
     private fun poison(cause: Throwable): WloopException {
         poisoned?.let { return it }
-        val page = generateSequence(cause) { it.cause }.filterIsInstance<PageException>().firstOrNull()
+        val chain = generateSequence(cause) { it.cause }
+        val page = chain.filterIsInstance<PageException>().firstOrNull()
+        val exit = chain.filterIsInstance<ProcExitException>().firstOrNull()
         val msg = when {
             abortMessage != null -> "guest panicked: $abortMessage"
             page != null -> "guest violated the page protocol: ${page.message}"
-            procExitMessage(cause) != null -> procExitMessage(cause)!!
+            exit != null -> exit.message!!
             else -> "guest trapped: ${cause.message ?: cause.javaClass.simpleName}"
         }
         val err = WloopException.trap(msg, cause)

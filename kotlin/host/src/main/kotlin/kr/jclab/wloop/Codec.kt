@@ -12,11 +12,9 @@
 // Iterable·Array·Pair·Triple(→ LIST), and Throwable(→ ERROR).
 package kr.jclab.wloop
 
-import com.dylibso.chicory.runtime.Memory
-
 /** Channel through which the codec accesses Guest memory. */
 internal interface GuestMemory {
-    val memory: Memory
+    val memory: WasmMemory
 
     /** wloop_alloc. OOM on failure. */
     fun alloc(size: Int, align: Int): Int

@@ -434,9 +434,9 @@ the Guest fails to load with `NOT_FOUND` ("WASI is off"), unless the module is s
 both is `INVALID_ARGUMENT`.
 
 The settings are the arguments, the environment, the stdin bytes and the stdout/stderr destinations, plus a
-Host-specific hook for the rest (Go: `Configure` on the wazero `ModuleConfig`; Kotlin: `configure` on the Chicory
-`WasiOptions.Builder`; Node: `overrides`, which replaces or adds individual functions). With no settings, an
-instance gets:
+Host-specific hook for the rest (Go: `Configure` on the wazero `ModuleConfig`; Kotlin: `WasiConfig.directories`, and on
+Chicory `wasiOptions` for its `WasiOptions.Builder`; Node: `overrides`, which replaces or adds individual functions).
+With no settings, an instance gets:
 
 | Function(s) | Behavior |
 |---|---|
@@ -445,15 +445,16 @@ instance gets:
 | `random_get` | a cryptographically secure generator |
 | `fd_write` on fd 1 / 2 | the configured destination, or by default each `\n`-terminated line goes to the Host log at `info` (stdout) / `warn` (stderr). A partial line waits for its newline (at most 64 KiB) and is flushed when the instance closes |
 | `fd_read` on fd 0 | the configured stdin bytes, read from the start by each instance; end of file by default |
-| other fds, `fd_prestat_get`, `path_*` | `EBADF` (no files; no preopens). Go and Kotlin can mount directories through the hook |
+| other fds, `fd_prestat_get`, `path_*` | `EBADF` (no files; no preopens). Go and Kotlin on Chicory can mount directories through the hook |
 | `proc_exit(code)` | ends the call as `TRAP` ("guest called proc_exit(code)") and poisons the instance |
 | `poll_oneoff`, `sched_yield` | clock subscriptions sleep; stdio is always ready |
 
 - The functions operate on the Guest's exported `memory`, the same memory the TV ABI uses. wasi-libc's `malloc` and
   the wloop allocator share it (3.1, 3.2).
-- Implementations: Go uses wazero's `wasi_snapshot_preview1`, Kotlin uses Chicory's `WasiPreview1`, and Node uses a
-  small JS implementation of the subset above (other functions return `ENOSYS` unless `overrides` supplies them),
-  which also runs in browsers.
+- Implementations: Go uses wazero's `wasi_snapshot_preview1`, Kotlin uses Chicory's `WasiPreview1` on Chicory and a
+  Kotlin implementation of the subset above on Wasmtime (other functions return `EBADF`, sockets `ENOSYS`), and Node
+  uses a small JS implementation of the subset above (other functions return `ENOSYS` unless `overrides` supplies
+  them), which also runs in browsers.
 
 ### E.3 Raw imports
 
@@ -467,4 +468,5 @@ A Host application may supply imports that bypass the TV ABI, with whatever wasm
   built-in WASI (E.2). A missing function is reported like any missing
   import, with the suffix `(rawImports)`.
 - The runtime module `wloop` cannot be supplied this way (`INVALID_ARGUMENT`).
-- Signatures are checked by the wasm runtime when the Guest is instantiated.
+- Signatures are checked when the Guest is instantiated (by the wasm runtime, or by the Kotlin Host against the
+  declared `WasmFuncType`).
